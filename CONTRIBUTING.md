@@ -43,7 +43,7 @@ Changes to the documents in this repository are welcome as pull requests.
 1. For anything larger than a small fix, open an issue first so the change can be discussed before you do the work.
 2. Fork the repository and make your change on a new branch.
 3. Keep each pull request to one subject.
-4. In the description, say what you changed and why. If the change affects something a person will hear, feel or see, say how you checked it, including which screen reader, braille display or magnifier you used.
+4. In the description, say what you changed and why. If the change affects something a person will hear, feel or see, say how you checked it, including which screen reader, braille display or magnifier you used. A new pull request starts with headings for these and a short checklist.
 
 This section will grow once there is code to build and test.
 
