@@ -9,9 +9,10 @@ import statistics
 import sys
 import tempfile
 import time
+import wave
 from pathlib import Path
 
-from . import RigError, config, script, standin
+from . import RigError, config, script, sound, standin
 from .keyboard import Keyboard
 from .runner import Runner
 from .target import Target
@@ -43,7 +44,7 @@ def spread(values):
 class Report:
     def __init__(self, folder, keep_all):
         self.folder, self.keep_all = folder, keep_all
-        self.results, self.lines = [], []
+        self.results, self.lines, self.version = [], [], ""
 
     def say(self, line=""):
         print(line, flush=True)
@@ -54,6 +55,8 @@ class Report:
         folder = self.folder / re.sub(r"\W+", "-", label).strip("-").lower()
         folder.mkdir(parents=True)
         result = runner.run(test, lambda name: folder / name)
+        if runner.target.version() != self.version:
+            raise RigError("the shell on the laptop was replaced during the run, so its results mix two versions")
         self.results.append(result)
         self.say(f"{failed if result.failures else 'PASS'}  {label}")
         for failure in result.failures:
@@ -66,19 +69,36 @@ class Report:
             shutil.rmtree(folder)
         return result
 
-    def finish(self):
-        delays = [d for r in self.results for d in r.delays]
-        traced = [d for r in self.results for d in r.trace_delays]
-        lags = [d for r in self.results for d in r.lags]
+    def keep_references(self, target):
+        folder = self.folder / "references"
+        folder.mkdir(exist_ok=True)
+        for number, ((text, speed), (rate, data)) in enumerate(target.references.items() if target else ()):
+            with wave.open(str(folder / f"{number}.wav"), "wb") as out:
+                out.setparams((1, 2, rate, 0, "NONE", ""))
+                out.writeframes(data)
+            (folder / f"{number}.txt").write_text(f"{speed}\n{text}\n")
+
+    def finish(self, target=None):
+        def every(name):
+            return [value for result in self.results for value in getattr(result, name)]
+
+        delays, lags, silences, speeds = every("delays"), every("lags"), every("silences"), every("speeds")
         if delays:
             self.say(f"Key press to sound: {spread(delays)}, {len(delays)} presses.")
-            self.say(f"  Of that, inside the shell, from the key to 'started': {spread(traced)}.")
+            self.say(f"  Of that, from the KVM to the key in the trace: {spread(every('key_delays'))}.")
+            self.say(f"  Of that, from the key to 'started' in the trace: {spread(every('trace_delays'))}.")
         if lags:
             self.say(f"'started' in the trace to sound at the KVM: {spread(lags)}.")
-        if likeness := [x for r in self.results for x in r.likeness]:
-            speed = max((x for r in self.results for x in r.speeds), key=abs)
-            self.say(f"Likeness to the reference speech: lowest {min(likeness):.2f} of 1. "
-                     f"Playing speed: at most {abs(speed) * 100:.2f}% too {'slow' if speed > 0 else 'fast'}.")
+        if silences:
+            self.say(f"Key press to silence, when speech is stopped: {spread(silences)}.")
+        if differences := every("differences"):
+            self.say(f"Difference from the reference speech: at most {max(differences):.1f} dB, "
+                     f"the limit is {sound.PIECE_LIMIT} dB.")
+        if speeds:
+            speed = max(speeds, key=abs)
+            self.say(f"Playing speed: at most {abs(speed) * 100:.1f}% too {'slow' if speed > 0 else 'fast'}.")
+        if self.keep_all:
+            self.keep_references(target)
         (self.folder / "summary.txt").write_text("\n".join(self.lines) + "\n")
         (self.folder / "results.json").write_text(json.dumps([vars(r) for r in self.results], indent=1))
 
@@ -109,7 +129,8 @@ def main():
     sockets = tempfile.mkdtemp(prefix="rig-")
     ok = False
     try:
-        tests = read_tests(options.tests or sorted((HERE / "tests").glob("*.test")))
+        standard = HERE / "standin" / "tests" if options.stand_in else HERE / "tests"
+        tests = read_tests(options.tests or sorted(standard.glob("*.test")))
         lock = take_lock(Path(settings["HEADLAND_RIG_LOCK"]).expanduser())
         real = settings["HEADLAND_SERVICE"]
         if options.stand_in or options.prove or options.remove_stand_in:
@@ -123,6 +144,8 @@ def main():
         if options.stand_in or options.prove:
             installed = True
             standin.install(target, HERE / "standin", settings["HEADLAND_AUDIO_DEVICE"], real)
+        report.version = target.version()
+        report.say(f"Testing the program with the checksum {report.version}.")
         keyboard = Keyboard(settings["HEADLAND_KVM_SERIAL"])
         runner = Runner(target, keyboard, settings)
         for number in range(1, options.repeat + 1):
@@ -138,7 +161,7 @@ def main():
             report.say("The rig caught every mistake." if ok else "THE RIG MISSED SOMETHING: see above.")
         else:
             report.say(f"{passed} of {len(report.results)} passed.")
-        report.finish()
+        report.finish(target)
         return 0 if ok else 1
     except (RigError, script.ScriptError, OSError) as error:
         # Not a failed test: nothing was learned about Headland.

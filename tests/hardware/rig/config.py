@@ -11,6 +11,7 @@ DEFAULTS = {
     "HEADLAND_KVM_VIDEO": "/dev/video0",
     "HEADLAND_KVM_AUDIO": "hw:0,0",
     "HEADLAND_SERVICE": "headland-shell.service",
+    "HEADLAND_PROGRAM": "/usr/lib/headland/headland-shell",
     "HEADLAND_TRACE": "/run/headland/speech-trace.jsonl",
     "HEADLAND_AUDIO_DEVICE": "default",      # where the stand-in plays; the real shell has its own
     # What the shell tells eSpeak NG. The reference speech is made with the same settings.

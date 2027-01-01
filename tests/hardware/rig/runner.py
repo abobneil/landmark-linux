@@ -1,6 +1,7 @@
 """Runs one test: presses the keys, follows the trace, records the sound, then judges all of it."""
 import array
 import difflib
+import json
 import time
 from dataclasses import dataclass, field
 
@@ -14,7 +15,7 @@ RESTART_LIMIT = 5.0
 GRACE = 2.0          # how much longer to wait, so that "too slow" can be told from "missing"
 SETTLE = 0.4         # quiet time after the last expected speech, in which an extra one shows up
 BEFORE, AFTER = 0.05, 0.7   # the sound begins this much around the moment the trace says it started
-STOPS = 0.25         # interrupted speech has to be silent this long after the trace says so
+STOPS = 0.15         # interrupted speech has to be silent this long after the key press
 SHORT = 0.25         # interrupted speech shorter than this cannot be compared with anything
 
 
@@ -45,7 +46,9 @@ class Result:
     delays: list = field(default_factory=list)        # key press to sound, seconds, heard at the KVM
     trace_delays: list = field(default_factory=list)  # key in the shell to "started", seconds
     lags: list = field(default_factory=list)          # "started" in the trace to sound at the KVM, seconds
-    likeness: list = field(default_factory=list)      # correlation of the sound with the reference
+    silences: list = field(default_factory=list)      # key press to the end of the old words, seconds
+    key_delays: list = field(default_factory=list)    # key sent to the KVM to key in the trace, seconds
+    differences: list = field(default_factory=list)   # from the reference speech in dB, worst piece of each
     speeds: list = field(default_factory=list)        # how much slower than the reference it played
     notes: list = field(default_factory=list)
     utterances: int = 0
@@ -102,6 +105,11 @@ def word_problems(group):
         times = item.times
         if item.doubled:
             problems.append((step.line, f'the trace reports "{item.text}" twice under one id'))
+        elif step.failed != ("failed" in times):
+            problems.append((step.line, f'"{item.text}" ' + ("should have failed but did not" if step.failed else
+                                                             "failed: the shell could not speak it")))
+        elif step.failed:
+            continue
         elif step.interrupted and "cancelled" not in times:
             problems.append((step.line, f'"{item.text}" was not interrupted'))
         elif not step.interrupted and "cancelled" in times:
@@ -122,6 +130,7 @@ class Runner:
         recorder = trace = clock = None
         groups = group_steps(test.steps)
         origin = None
+        self._prepare_references(test.steps)  # now, so that the laptop is idle while it is listened to
         try:
             recorder = capture.Recorder(self.settings["HEADLAND_KVM_AUDIO"])
             if groups[0].action.kind == "restart computer":
@@ -159,6 +168,10 @@ class Runner:
                 recording.save(keep("recording.wav"))
             if trace:
                 keep("trace.jsonl").write_bytes(trace.raw)
+            if trace and clock and recording:
+                times = [{**e, "recording_s": round(recording.sample_at(clock.here(e["t_ms"] / 1000)) / capture.RATE, 3)}
+                         for e in trace.events]
+                keep("timeline.json").write_text(json.dumps(times, indent=1))
         result = Result(test.name)
         if boot_note:
             result.notes.append(boot_note)
@@ -170,6 +183,14 @@ class Runner:
         if result.failures and not capture.screenshot(self.settings["HEADLAND_KVM_VIDEO"], keep("screen.png")):
             result.notes.append("no screenshot: the KVM's video is busy or missing")
         return result
+
+    def _prepare_references(self, steps):
+        rate = None
+        for step in steps:
+            if step.kind == "rate":
+                rate = int(step.text)
+            elif step.kind == "expect" and not step.failed:
+                self.target.reference(step.text, rate)
 
     def _wait_for_keyboard(self):
         deadline = time.monotonic() + 20
@@ -190,7 +211,7 @@ class Runner:
                     if u.times.get("queued", max(u.times.values())) >= group.began - 0.005]
 
         for count, step in enumerate(wanted, 1):
-            ends = {"finished", "cancelled"} | ({"started"} if step.interrupted else set())
+            ends = {"finished", "cancelled", "failed"} | ({"started"} if step.interrupted else set())
             while True:
                 spoken = said()
                 if [u.text for u in spoken[:count]] != [s.text for s in wanted[:len(spoken[:count])]]:
@@ -260,9 +281,19 @@ class Runner:
         explained = []
         rate = None
         previous_end = 0
+        interrupting = False  # whether this group cuts off the words of the one before
         for group in groups:
             spoken = iter(group.utterances)
             reference_time = group.at
+            if interrupting and not group.utterances:
+                # Nothing new is said, so the recording shows exactly when the old words end.
+                after = heard[position(group.began):position(group.began + 1)]
+                spoke = [b for _, b in sound.sounds(after, shortest=1, join=1)]
+                result.silences.append(max(spoke, default=0) / sound.RATE)
+                if result.silences[-1] > STOPS:
+                    fail(group.action.line, f"the old words went on for {result.silences[-1] * 1000:.0f} ms "
+                                            f"after {group.action.text} was pressed")
+                    return
             first_sound = True
             for step in group.expected:
                 if step.kind == "rate":
@@ -289,8 +320,8 @@ class Runner:
                 if step.kind != "expect":
                     continue
                 item = next(spoken)
-                if "started" not in item.times:
-                    continue  # interrupted before it made any sound
+                if step.failed or "started" not in item.times:
+                    continue  # it failed, or was interrupted before it made any sound
                 started = item.times["started"]
                 stopped = position(item.times["cancelled"]) if step.interrupted else None
                 ref_rate, ref_data = self.target.reference(item.text, rate)
@@ -317,18 +348,22 @@ class Runner:
                 else:
                     explained.append((match.start, match.end + int(STOPS * sound.RATE)))
                     previous_end = match.end
-                result.lags.append(begin - started)
-                result.likeness.append(match.likeness)
-                result.speeds.append(match.speed)
+                if match.alone:
+                    result.lags.append(moment_of(match.onset) - started)
+                result.differences.append(match.difference)
+                if match.end - match.start > 2 * sound.RATE:  # shorter ones cannot be measured well
+                    result.speeds.append(match.speed)
                 delay = begin - reference_time
-                if first_sound and group.action.kind == "press":
+                if first_sound and group.action.kind == "press" and match.alone:
                     result.delays.append(delay)
+                    result.key_delays.append(group.keys[-1][0] - group.at)
                     result.trace_delays.append(started - group.keys[-1][0])
                 if delay > limit:
                     fail(step.line, f'too slow: "{item.text}" was heard after {delay * 1000:.0f} ms, '
                                     f"the limit is {limit * 1000:.0f} ms")
                 reference_time = moment_of(match.end)
                 first_sound = False
+            interrupting = any(step.interrupted for step in group.expected)
         if not whole:
             return
         for a, b in sound.sounds(heard):

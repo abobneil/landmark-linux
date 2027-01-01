@@ -19,6 +19,7 @@ class Target:
         if not self.name:
             raise RigError("HEADLAND_TARGET is not set: see local.conf.example")
         self.service = settings["HEADLAND_SERVICE"]
+        self.program = settings["HEADLAND_PROGRAM"]
         self.trace_path = settings["HEADLAND_TRACE"]
         self.voice = [settings[f"HEADLAND_{x}"] for x in ("VOICE", "RATE", "PITCH")]
         self.ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=2",
@@ -36,6 +37,10 @@ class Target:
 
     def root(self, script, **options):
         return self.run("sudo bash -c " + shlex.quote(script), **options)
+
+    def version(self):
+        """The checksum of the installed shell, so that no result mixes two versions of it."""
+        return self.run(shlex.join(["sha256sum", "--", self.program])).decode().split()[0]
 
     def disconnect(self):
         subprocess.run([*self.ssh, "-O", "exit", self.name], capture_output=True)

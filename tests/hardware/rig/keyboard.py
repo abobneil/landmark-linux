@@ -28,25 +28,26 @@ GET_INFO, SEND_KEYS = 0x01, 0x02
 
 
 def parse_combination(text):
-    """'Insert+Down' -> (modifier bits, [key codes]). Raises ValueError for an unknown key."""
-    modifiers, codes = 0, []
+    """'Insert+Control+Up' -> [(modifier bit, key code)], one of the two each, in the order written."""
+    keys = []
     for part in text.split("+"):
         name = " ".join(part.lower().split())
-        name = "caps lock" if name == "capslock" else name
+        name = {"capslock": "caps lock", "control": "ctrl"}.get(name, name)
         if name in MODIFIERS:
-            modifiers |= MODIFIERS[name]
+            keys.append((MODIFIERS[name], 0))
         elif name in KEYS:
-            codes.append(KEYS[name])
+            keys.append((0, KEYS[name]))
         elif name in CHARACTERS:
-            codes.append(CHARACTERS[name][1])
+            keys.append((0, CHARACTERS[name][1]))
         else:
             raise ValueError(f"there is no key called {part.strip()!r}")
-    return modifiers, codes
+    return keys
 
 
 def traced_name(text):
     """The name the shell's trace gives to a key or combination: 'Insert + Tab' -> 'insert+tab'."""
-    return "+".join("".join(part.lower().split()) for part in text.split("+"))
+    names = ["".join(part.lower().split()) for part in text.split("+")]
+    return "+".join("control" if name == "ctrl" else name for name in names)
 
 
 def frame(command, data=b""):
@@ -115,20 +116,16 @@ class Keyboard:
 
     def press(self, combination, hold=0.03):
         """Press and release. Returns when (time.monotonic) the first and the last key was sent."""
-        modifiers, codes = parse_combination(combination)
-        down, began = [], time.monotonic()
-        if modifiers and codes:
-            self._report(modifiers, [])
-            time.sleep(0.01)
+        began = time.monotonic()
+        modifiers, down = 0, []
         # One key after the other, as a hand does it: Insert is down before Tab is.
-        for code in codes:
-            down.append(code)
+        for modifier, code in parse_combination(combination):
+            modifiers |= modifier
+            if code:
+                down.append(code)
             sent = time.monotonic()
             self._report(modifiers, down)
             time.sleep(0.01)
-        if not codes:
-            sent = time.monotonic()
-            self._report(modifiers, [])
         time.sleep(hold)
         self._report(0, [])
         return began, sent

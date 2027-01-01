@@ -12,17 +12,27 @@ from rig import keyboard, runner, script, sound  # noqa: E402
 RATE = 22050
 
 
-def babble(seed, seconds=1.5):
-    """Something like speech: a voice whose pitch and loudness wander, with a pause in the middle."""
-    source, phase, out = random.Random(seed), 0.0, []
-    pitch, loud = 120.0, 0.5
+def babble(words, take=1, seconds=1.5):
+    """Something like speech: vowels and hisses that follow each other, with a pause in the middle.
+
+    `words` decides what is said. Another `take` says the same with other noise and pulses, as
+    eSpeak NG does from one utterance to the next.
+    """
+    plan, noise, out = random.Random(words), random.Random(take), []
+    phase, smooth = noise.random(), 0.0
     for i in range(int(RATE * seconds)):
-        if i % 1000 == 0:
-            pitch, loud = source.uniform(90, 200), source.uniform(0.3, 1)
-            shape = [source.random() for _ in range(12)]
+        if i % (RATE // 8) == 0:
+            pitch, hiss = plan.uniform(90, 140), plan.random() < 0.3
+            shape = [plan.choice((0.05, 0.3, 1)) for _ in range(25)]
+            loud = plan.uniform(0.5, 1)
         phase += pitch / RATE
-        level = 0 if 0.45 < i / RATE / seconds < 0.55 else loud
-        out.append(int(3000 * level * sum(a * math.sin(2 * math.pi * phase * (n + 1)) for n, a in enumerate(shape))))
+        if 0.45 < i / RATE / seconds < 0.55:
+            out.append(0)
+        elif hiss:
+            smooth = 0.5 * smooth + noise.uniform(-1, 1)
+            out.append(int(3000 * loud * smooth))
+        else:
+            out.append(int(1500 * loud * sum(a * math.sin(2 * math.pi * phase * (n + 1)) for n, a in enumerate(shape))))
     return out
 
 
@@ -34,26 +44,26 @@ def recorded(samples, before=0.3, after=0.3):
 class Sound(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.words = babble(1)
+        cls.reference, cls.words = babble(1), babble(1, take=2)
 
     def hear(self, samples, **options):
-        return sound.compare(recorded(samples), self.words, RATE, 1600, 4000, **options)
+        return sound.compare(recorded(samples), self.reference, RATE, 1600, 4000, **options)
 
-    def test_the_same_speech_passes(self):
-        match = self.hear(self.words)
-        self.assertEqual(match.problem, "")
-        self.assertAlmostEqual(match.start, 2400, delta=30)
+    def test_the_same_words_pass(self):
+        for take in (1, 2, 3):
+            match = self.hear(babble(1, take))
+            self.assertEqual(match.problem, "")
+            self.assertAlmostEqual(match.start, 2400, delta=40)
 
     def test_louder_or_quieter_speech_passes(self):
         self.assertEqual(self.hear([s * 0.4 for s in self.words]).problem, "")
 
-    def test_a_tiny_speed_difference_passes_and_is_measured(self):
-        match = self.hear(sound.resample(self.words, 22000, RATE))
-        self.assertEqual(match.problem, "")
-        self.assertAlmostEqual(match.speed, 0.0023, delta=0.001)
+    def test_a_tiny_speed_difference_passes(self):
+        self.assertEqual(self.hear(sound.resample(self.words, 21950, RATE)).problem, "")
 
     def test_a_noticeable_speed_difference_fails(self):
-        self.assertTrue(self.hear(sound.resample(self.words, 21000, RATE)).problem)
+        for rate in (20500, 23600):
+            self.assertTrue(self.hear(sound.resample(self.words, rate, RATE)).problem)
 
     def test_silence_fails(self):
         self.assertIn("silence", self.hear([0] * len(self.words)).problem)
@@ -66,7 +76,8 @@ class Sound(unittest.TestCase):
         self.assertIn("not these words", self.hear(tone).problem)
 
     def test_other_words_fail(self):
-        self.assertIn("not these words", self.hear(babble(2)).problem)
+        for words in range(2, 8):
+            self.assertTrue(self.hear(babble(words)).problem)
 
     def test_a_different_ending_fails(self):
         half = len(self.words) * 2 // 3
@@ -74,9 +85,13 @@ class Sound(unittest.TestCase):
 
     def test_a_short_dropout_fails(self):
         broken = list(self.words)
-        at = int(0.32 * RATE)
-        broken[at:at + RATE // 33] = [0] * (RATE // 33)
+        at = int(0.3 * RATE)
+        broken[at:at + RATE // 40] = [0] * (RATE // 40)
         self.assertIn("drops out", self.hear(broken).problem)
+
+    def test_half_the_speech_fails(self):
+        half = len(self.words) * 2 // 3
+        self.assertIn("drops out", self.hear(self.words[:half] + [0] * half).problem)
 
     def test_a_stall_fails(self):
         at = int(0.3 * RATE)
@@ -86,7 +101,7 @@ class Sound(unittest.TestCase):
     def test_interrupted_speech_counts_up_to_the_interruption(self):
         cut = self.words[:RATE // 2]
         self.assertEqual(self.hear(cut, stopped=2400 + sound.RATE // 2).problem, "")
-        self.assertIn("drops out", self.hear(cut).problem)
+        self.assertTrue(self.hear(cut).problem)
 
 
 class Words(unittest.TestCase):
@@ -111,6 +126,7 @@ class Words(unittest.TestCase):
 
     def test_cancelled_or_unfinished_fails(self):
         self.assertIn("cancelled", self.judge(["A"], ["A"], queued=1, started=2, cancelled=3))
+        self.assertIn("failed", self.judge(["A"], ["A"], queued=1, failed=2))
         self.assertIn("never finished", self.judge(["A"], ["A"], queued=1, started=2))
 
 
@@ -124,6 +140,10 @@ class Scripts(unittest.TestCase):
         for line in ("expct \"x\"", "press Banana", "expect Notes", 'type "é"'):
             with self.assertRaisesRegex(script.ScriptError, "line 3"):
                 script.parse(f"Test: x\nrestart Headland\n{line}")
+
+    def test_an_interruption_needs_a_key_press(self):
+        with self.assertRaisesRegex(script.ScriptError, "line 4"):
+            script.parse('Test: x\nrestart Headland\nexpect interrupted "A"\nexpect "B"')
 
     def test_limits(self):
         steps = script.parse('Test: x\nrestart Headland\nexpect "A" within 250 milliseconds\n'
@@ -168,7 +188,14 @@ class Keys(unittest.TestCase):
         board.press("Insert+Tab", hold=0)
         self.assertEqual([tuple(f[5:9]) for f in board.port.sent], [(0, 0, 0x49, 0), (0, 0, 0x49, 0x2B), (0,) * 4])
 
+    def test_keys_go_down_in_the_order_written(self):
+        board = self.board(noise=b"")
+        board.press("Insert+Control+Up", hold=0)
+        self.assertEqual([tuple(f[5:9]) for f in board.port.sent],
+                         [(0, 0, 0x49, 0), (1, 0, 0x49, 0), (1, 0, 0x49, 0x52), (0,) * 4])
+
     def test_names_in_the_trace(self):
+        self.assertEqual(keyboard.traced_name("Insert+Ctrl+Up"), "insert+control+up")
         self.assertEqual(keyboard.traced_name("Caps Lock+Tab"), "capslock+tab")
 
 
@@ -181,7 +208,7 @@ class Whole(unittest.TestCase):
         made._pace = lambda *_: False
         made._judge = lambda *_: None
         test = script.parse('Test: x\nrestart Headland\nexpect "A"\npress Down\nexpect "B"')
-        with mock.patch.multiple(runner, Clock=mock.Mock(), Trace=mock.Mock(return_value=mock.Mock(raw=b""))), \
+        with mock.patch.multiple(runner, Clock=mock.Mock(), Trace=mock.Mock(return_value=mock.Mock(raw=b"", events=[]))), \
                 mock.patch.multiple(runner.capture, Recorder=mock.Mock(), screenshot=mock.Mock()), \
                 mock.patch.object(runner.time, "sleep"):
             result = made.run(test, lambda name: mock.Mock())

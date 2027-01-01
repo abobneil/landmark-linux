@@ -16,6 +16,7 @@ class Step:
     text: str = ""
     limit: float | None = None
     interrupted: bool = False
+    failed: bool = False
 
 
 @dataclass
@@ -46,10 +47,16 @@ PATTERNS = [
     (rf"expect silence for {TIME}", lambda m: ("silence", {"limit": seconds(m[1], m[2])})),
     (rf"expect interrupted {QUOTED}{WITHIN}",
      lambda m: ("expect", {"text": m[1], "limit": seconds(m[2], m[3]), "interrupted": True})),
+    (rf"expect failure of {QUOTED}", lambda m: ("expect", {"text": m[1], "failed": True})),
     (rf"expect {QUOTED}{WITHIN}", lambda m: ("expect", {"text": m[1], "limit": seconds(m[2], m[3])})),
     (r"speech is now (\d+) words a minute", lambda m: ("rate", {"text": m[1]})),
 ]
 ACTIONS = {"restart shell", "restart computer", "press", "type", "type secret"}
+
+
+def steps_since_action(steps):
+    last = max((i for i, s in enumerate(steps) if s.kind in ACTIONS), default=0)
+    return steps[last + 1:]
 
 
 def parse(source, path=""):
@@ -82,6 +89,8 @@ def parse(source, path=""):
             raise ScriptError(f"{where}: a test starts with 'restart Headland' or 'restart the computer'")
         if steps and kind == "restart computer":
             raise ScriptError(f"{where}: 'restart the computer' can only be the first step")
+        if kind not in ACTIONS and any(s.interrupted for s in steps_since_action(steps)):
+            raise ScriptError(f"{where}: after 'expect interrupted' comes the key press that interrupts")
         steps.append(step)
     if not name or not steps:
         raise ScriptError(f"{path}: a test needs a 'Test:' line and steps")

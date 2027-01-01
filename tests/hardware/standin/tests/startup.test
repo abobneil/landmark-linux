@@ -1,0 +1,9 @@
+Test: Headland speaks when the computer starts
+# After "restart the computer", a time limit counts from the moment the system starts to
+# load. The computer's own firmware runs before that, and Headland cannot make it faster.
+
+restart the computer
+expect a sound within 20 seconds
+expect "Headland. Launcher. Notes, 1 of 4." within 20 seconds
+press Down
+expect "Settings, 2 of 4"

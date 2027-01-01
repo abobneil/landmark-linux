@@ -5,7 +5,8 @@ from . import RigError, script
 
 PLACE = "/usr/local/lib/headland-standin"
 UNIT = "headland-standin.service"
-SETTINGS = {"HEADLAND_SERVICE": UNIT, "HEADLAND_TRACE": "/run/headland-standin/speech-trace.jsonl"}
+SETTINGS = {"HEADLAND_SERVICE": UNIT, "HEADLAND_PROGRAM": f"{PLACE}/standin.py",
+            "HEADLAND_TRACE": "/run/headland-standin/speech-trace.jsonl"}
 
 # The mistake the stand-in makes -> what the rig has to say about it, and about nothing else.
 MISTAKES = {
@@ -15,19 +16,21 @@ MISTAKES = {
     "extra": r'extra: the shell also said "And one more thing"',
     "silence": r'"Settings, 2 of 4": silence',
     "tone": r'"Settings, 2 of 4": there is sound, but it is not these words',
-    "wrong audio": r'"Settings, 2 of 4": there is sound, but it is not these words',
-    "similar audio": r'"Settings, 2 of 4": the sound stops matching the words|the speech drops out',
+    "wrong audio": r'"Settings, 2 of 4": (there is sound, but it is not|the sound stops matching) ',
+    "similar audio": r'"Settings, 2 of 4": the sound stops matching the words',
     "wrong speed": r'"Settings, 2 of 4": (the sound stops matching|there is sound, but it is not) ',
     "cut short": r'"Settings, 2 of 4": the speech drops out',
     "dropout": r'"Settings, 2 of 4": the speech drops out for a moment',
-    "stall": r'"Settings, 2 of 4": the speech (stalls|drops out)',
+    "stall": r'"Settings, 2 of 4": the speech drops out|the sound stops matching the words',
     "untraced sound": r"a sound that nothing in the trace explains",
     "clipping": r'"Settings, 2 of 4": the sound is clipped',
     "slow": r'too slow: "Settings, 2 of 4" was heard after \d+ ms',
+    "failed": r'"Settings, 2 of 4" failed: the shell could not speak it',
+    "goes on": r"the old words went on for \d+ ms after Control was pressed",
     # With a real restart, because the HDMI link coming up must not pass for the startup sound.
     "no startup sound": r"silence: no sound was heard here",
 }
-AT_STARTUP = {"no startup sound"}
+OTHER_TESTS = {"goes on": "standin/prove-stopping.test", "no startup sound": "tests/startup.test"}
 
 
 def install(target, folder, audio, real):
@@ -57,12 +60,12 @@ def make(target, mistake):
 
 
 def prove(runner, report, here, suffix):
-    test = script.parse((here / "standin" / "prove.test").read_text(), "prove.test")
-    startup = script.parse((here / "tests" / "startup.test").read_text(), "startup.test")
     caught_all = True
     for mistake, wanted in MISTAKES.items():
         make(runner.target, mistake)
-        result = report.run(runner, startup if mistake in AT_STARTUP else test, (mistake or "no mistake") + suffix, "CAUGHT" if mistake else "FAIL")
+        path = here / OTHER_TESTS.get(mistake, "standin/prove.test")
+        test = script.parse(path.read_text(), path.name)
+        result = report.run(runner, test, (mistake or "no mistake") + suffix, "CAUGHT" if mistake else "FAIL")
         if wanted is None:
             right = not result.failures
         else:

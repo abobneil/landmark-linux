@@ -1,4 +1,4 @@
-Test: Moving through the launcher
+Test: Moving through the launcher, and both ends of the list
 
 restart Headland
 expect a sound within 3 seconds
@@ -9,13 +9,13 @@ press Down
 expect "Help, 3 of 4"
 press Down
 expect "Shut down, 4 of 4"
+press Down
+expect "Bottom. Shut down, 4 of 4."
 press Up
 expect "Help, 3 of 4"
 press Home
 expect "Notes, 1 of 4"
+press Up
+expect "Top. Notes, 1 of 4."
 press End
 expect "Shut down, 4 of 4"
-press Insert+Tab
-expect "Launcher. Shut down, 4 of 4."
-press Caps Lock+Tab
-expect "Launcher. Shut down, 4 of 4."

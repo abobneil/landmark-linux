@@ -1,0 +1,27 @@
+Test: Places that are not built say so, and how to go back
+
+restart Headland
+expect a sound within 3 seconds
+expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press Enter
+expect "Notes. This is not built yet. Press Escape to go back."
+press Down
+expect "Bottom. This is not built yet. Press Escape to go back."
+press Enter
+expect "Nothing to choose here"
+press Escape
+expect "Launcher. Notes, 1 of 4."
+press Down
+expect "Settings, 2 of 4"
+press Enter
+expect "Settings. This is not built yet. Press Escape to go back."
+press Escape
+expect "Launcher. Settings, 2 of 4."
+press Down
+expect "Help, 3 of 4"
+press Enter
+expect "Help. This is not built yet. Press Escape to go back."
+press Escape
+expect "Launcher. Help, 3 of 4."
+press Escape
+expect "Already in the first place. Launcher. Help, 3 of 4."

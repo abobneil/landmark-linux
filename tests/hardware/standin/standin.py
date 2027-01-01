@@ -13,12 +13,12 @@ import math
 import os
 import selectors
 import struct
-import subprocess
 import threading
 import time
 
 ITEMS = ["Notes", "Settings", "Help", "Shut down"]
-KEY_NAMES = {103: "up", 108: "down", 102: "home", 107: "end", 15: "tab", 110: "insert", 58: "capslock"}
+KEY_NAMES = {103: "up", 108: "down", 102: "home", 107: "end", 15: "tab", 110: "insert",
+             58: "capslock", 29: "control"}
 RATE = 22050
 alsa = ctypes.CDLL("libasound.so.2")
 alsa.snd_pcm_writei.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_ulong]
@@ -88,10 +88,34 @@ class Sound:
         return True
 
 
-def render(text, rate=175):
-    out = subprocess.run(["espeak-ng", "-v", "en-us", "-s", str(rate), "-p", "50", "--stdout", "--", text],
-                         capture_output=True).stdout
-    return out[44:]
+class Voice:
+    """eSpeak NG inside this process, as the shell uses it: its state runs on between utterances,
+    so the same words never give quite the same samples twice."""
+
+    def __init__(self):
+        self.lib = ctypes.CDLL("libespeak-ng.so.1")
+        self.lib.espeak_Initialize(2, 10, None, 0)  # samples go to the callback, 10 ms at a time
+        callback = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(ctypes.c_short), ctypes.c_int, ctypes.c_void_p)
+        self.taken = []
+        self.callback = callback(self.take)  # kept, or it would be freed while the library uses it
+        self.lib.espeak_SetSynthCallback(self.callback)
+        self.lib.espeak_SetVoiceByName(b"en-us")
+        self.lib.espeak_Synth.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint, ctypes.c_int,
+                                          ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+
+    def take(self, samples, count, _events):
+        if samples and count > 0:
+            self.taken.append(ctypes.string_at(samples, count * 2))
+        return 0
+
+    def render(self, text, rate=175):
+        self.taken.clear()
+        data = text.encode()
+        self.lib.espeak_SetParameter(1, rate, 0)
+        self.lib.espeak_Synth(data, len(data) + 1, 0, 1, 0, 1, None, None)
+        samples = array.array("h", b"".join(self.taken))
+        first = next((i for i, s in enumerate(samples) if abs(s) > 32), 0)  # nobody should wait for silence
+        return samples[first:].tobytes()
 
 
 def tone(seconds, pitch=440, level=12000):
@@ -107,11 +131,11 @@ def spoil(mistake, text, data):
     if mistake == "tone":
         return tone(len(samples) / RATE)
     if mistake == "wrong audio":
-        return render("Help, 3 of 4")
+        return VOICE.render("Help, 3 of 4")
     if mistake == "similar audio":
-        return render("Settings, 3 of 4")
+        return VOICE.render("Settings, 3 of 4")
     if mistake == "wrong speed":
-        return render(text, 200)
+        return VOICE.render(text, 200)
     if mistake == "clipping":
         return array.array("h", (max(-32768, min(32767, s * 4)) for s in samples)).tobytes()
     if mistake == "dropout":
@@ -135,7 +159,7 @@ class Speech:
 
     def say(self, *texts, interrupt=True):
         mistake = fault()
-        if texts[0].startswith("Settings"):
+        if texts and texts[0].startswith("Settings"):
             if mistake == "missing":
                 texts = ()
             elif mistake == "wrong word":
@@ -162,14 +186,21 @@ class Speech:
                 item = self.queue.pop(0)
                 self.cancelled.clear()
             mistake = fault() if item["text"].startswith("Settings") else ""
-            data = render(item["text"])
+            data = VOICE.render(item["text"])
             if mistake == "slow":
                 time.sleep(1.2)
+            if mistake == "failed":
+                self.trace.write(event="failed", **item)
+                continue
             self.trace.write(event="started", **item)
             whole = self.sound.play(spoil(mistake, item["text"], data), self.cancelled)
+            if not whole and fault() == "goes on":
+                self.trace.write(event="cancelled", **item)
+                self.sound.play(VOICE.render("Launcher. Notes, 1 of 4."), threading.Event())
+                continue
             self.trace.write(event="finished" if whole else "cancelled", **item)
             if mistake == "untraced sound":
-                self.sound.play(render("Surprise"), threading.Event())
+                self.sound.play(VOICE.render("Surprise"), threading.Event())
 
 
 def keys():
@@ -202,7 +233,9 @@ def keys():
 
 
 def main():
+    global VOICE
     trace = Trace()
+    VOICE = Voice()
     speech = Speech(trace)
     if fault() != "no startup sound":
         speech.sound.play(tone(0.15, 660), threading.Event())
@@ -213,6 +246,8 @@ def main():
         if key in ("insert+tab", "capslock+tab"):
             speech.say(f"Launcher. {ITEMS[at]}, {at + 1} of {len(ITEMS)}.")
             continue
+        if key == "control":
+            speech.say()
         if key not in ("up", "down", "home", "end"):
             continue
         new = {"up": at - 1, "down": at + 1, "home": 0, "end": len(ITEMS) - 1}[key]

@@ -1,29 +1,33 @@
 """The proof of sound: is this recording those words, whole, at the right speed and undamaged?
 
-eSpeak NG gives the same samples for the same text and settings, and HDMI carries them without
-change, so the recording is compared with the reference wave itself, piece by piece. That is much
-stricter than speech recognition and needs no model.
+The recording is compared with the same words from the same eSpeak NG. Their waves differ:
+inside a running shell the engine carries its state from one utterance to the next, so the
+hiss and the exact moment of each vocal pulse change. What stays is the loudness in each
+band of pitch from moment to moment, which is also what an ear goes by. So that is compared,
+in decibels, a tenth of a second at a time.
 """
 import array
 import functools
 import math
 from dataclasses import dataclass
 
-RATE = 8000              # speech is compared at this rate: enough for every vowel, cheap to compute
-PIECE = RATE // 10       # 100 ms
-TICK = RATE // 100       # 10 ms
-HOLE = RATE // 200       # 5 ms: the steps in which a dropout is looked for
+RATE = 8000              # speech is compared at this rate: enough to tell all words apart
+HOP = RATE // 200        # 5 ms, the step in which the loudness is followed
+WINDOW = RATE // 40      # 25 ms, the stretch each step looks at
+BANDS = 22               # of 160 Hz each, from 120 Hz to 3.6 kHz
+DEPTH = 40               # dB below the loudest moment: what is quieter counts as silence
+PIECE = 20               # steps in a piece: 100 ms
 AUDIBLE = 60             # of 32768. An idle HDMI link records as 2 or less
 TOO_QUIET = 1000         # a peak below this cannot be heard at a normal volume
-ALIKE = 0.90             # correlation from which a piece counts as the same sound. Through the KVM the
-                         # right words gave 0.96 or more; one wrong digit still failed at a limit of 0.5
-LOCATE = RATE // 4        # how much of the reference is used to find where the speech begins
-DRIFT = 4                # samples a piece may move against the one before: 0.5% too fast or slow.
-                         # ALSA's rate conversion alone can be 0.2% off, which nobody can hear
+# Measured on the real shell, in dB: the right words differ by about 1, and at most 2.6 in the worst
+# piece. Words that differ in one digit reach 10 or more where they differ.
+PIECE_LIMIT = 6.5
+MEAN_LIMIT = 3.0
+SPEED_LIMIT = 0.015      # ALSA's rate conversion alone plays 0.2 to 0.5% slow, which nobody can hear
 
 
 @functools.cache
-def _filters(source, target, shift):
+def _filters(source, target):
     """Low-pass filters for changing the sample rate, one for each position between two samples."""
     common = math.gcd(source, target)
     phases, step = target // common, source // common
@@ -31,7 +35,7 @@ def _filters(source, target, shift):
     half = int(12 * width)
     filters = []
     for phase in range(phases):
-        offset = (phase * step % phases) / phases + shift * width
+        offset = (phase * step % phases) / phases
         taps = []
         for n in range(-half, half + 1):
             x = (n - offset) / width * 0.9
@@ -42,9 +46,8 @@ def _filters(source, target, shift):
     return filters, half
 
 
-def resample(samples, source, target=RATE, shift=0.0):
-    """Change the sample rate. `shift` moves the result by a part of a new sample."""
-    filters, half = _filters(source, target, shift)
+def resample(samples, source, target=RATE):
+    filters, half = _filters(source, target)
     padded = [0.0] * half + [float(s) for s in samples] + [0.0] * (half + 1)
     phases = len(filters)
     return [math.sumprod(padded[n * source // target:n * source // target + 2 * half + 1], filters[n % phases])
@@ -57,13 +60,33 @@ def mono(data):
     return [(a + b) / 2 for a, b in zip(both[::2], both[1::2])]
 
 
-def correlation(a, b):
-    scale = math.sqrt(math.sumprod(a, a) * math.sumprod(b, b))
-    return math.sumprod(a, b) / scale if scale else 0.0
-
-
-def peaks(samples, size=TICK):
+def peaks(samples, size=RATE // 100):
     return [max(map(abs, samples[i:i + size])) for i in range(0, len(samples) - size + 1, size)]
+
+
+@functools.cache
+def _waves():
+    hann = [0.5 - 0.5 * math.cos(2 * math.pi * (n + 0.5) / WINDOW) for n in range(WINDOW)]
+    return [[[h * wave(2 * math.pi * k * n / WINDOW) for n, h in enumerate(hann)] for wave in (math.cos, math.sin)]
+            for k in range(3, 3 + 4 * BANDS)]
+
+
+def loudness(samples):
+    """The energy in each band, for every step. Step n is centred on the sample n * HOP."""
+    half = WINDOW // 2
+    padded = [0.0] * half + samples + [0.0] * half
+    steps = []
+    for at in range(0, len(samples), HOP):
+        part = padded[at:at + WINDOW]
+        lines = [math.sumprod(part, c) ** 2 + math.sumprod(part, s) ** 2 for c, s in _waves()]
+        steps.append([sum(lines[i:i + 4]) for i in range(0, 4 * BANDS, 4)])
+    return steps
+
+
+def _decibels(steps, loudest):
+    """Relative to the loudest step, so that the volume does not matter."""
+    floor = loudest * 10 ** (-DEPTH / 10)
+    return [[10 * math.log10(max(band, floor) / loudest) for band in step] for step in steps]
 
 
 @dataclass
@@ -71,110 +94,121 @@ class Match:
     problem: str = ""        # empty when the sound is right
     start: int = 0           # first and last audible sample of the words, at RATE
     end: int = 0
-    likeness: float = 0.0    # correlation with the reference, in the piece that fits worst
+    onset: int = 0           # the first sample that is not silence; a soft sound is audible only later
+    alone: bool = True       # silence came before it, so that `start` and `onset` are exact
+    difference: float = 0.0  # from the reference in dB, in the piece that fits worst
     speed: float = 0.0       # how much slower than the reference it played: 0.002 is 0.2%
-
-
-def best_lag(heard, wanted, lags):
-    size = len(wanted)
-    energy = math.sumprod(wanted, wanted)
-    best = (0.0, None)
-    for lag in lags:
-        if lag < 0 or lag + size > len(heard):
-            continue
-        part = heard[lag:lag + size]
-        product = math.sumprod(part, wanted)
-        if product > 0:
-            own = math.sumprod(part, part)
-            score = product / math.sqrt(energy * own) if own else 0.0
-            if score > best[0]:
-                best = (score, lag)
-    return best
 
 
 def compare(heard, source, rate, earliest, latest, over=None, stopped=None):
     """Look for the speech `source` in `heard`, beginning between the samples `earliest` and `latest`.
 
-    `source` has `rate` samples a second. By the sample `over` the speech should have ended. With `stopped`, the speech was interrupted at about
-    that sample of `heard`: only what came before counts.
+    `source` has `rate` samples a second. By the sample `over` the speech should have ended. With
+    `stopped`, it was interrupted at about that sample of `heard`: only what came before counts.
     """
     reference = resample(source, rate)
     loud = max(map(abs, reference))
-    audible = [i for i, s in enumerate(reference) if abs(s) > loud / 100]
-    first, last = audible[0], audible[-1]
-    length = last + 1 - first
-    span = length if stopped is None else max(0, min(length, stopped - earliest))
-    # The first tenth can still hold the end of speech that this one interrupted.
-    window = heard[max(0, earliest) + PIECE:latest + span if over is None else over]
+    first = next(i for i, s in enumerate(reference) if abs(s) > loud / 100)
+    last = len(reference) - next(i for i, s in enumerate(reversed(reference)) if abs(s) > loud / 100)
+    sounding = next(i for i, s in enumerate(reference) if abs(s) > 32)
+    reference = reference[first:last]
+
+    earliest = max(0, earliest)
+    end = (latest + len(reference) + RATE // 10) if stopped is None else stopped
+    # The first tenth of a second can still hold the end of speech that this one interrupted.
+    window = heard[earliest + RATE // 10:end if over is None else over]
     if not window or max(map(abs, window)) < AUDIBLE:
         return Match("silence: nothing was heard")
     if max(map(abs, window)) < TOO_QUIET:
         return Match("the speech is far too quiet")
-    score, start = best_lag(heard, reference[first:first + min(LOCATE, span)], range(max(0, earliest), latest + 1))
-    if score < 0.5:
-        return Match("there is sound, but it is not these words in this voice and speed", likeness=score)
 
-    # First follow the speech loosely to learn how fast it really played, then compare it strictly
-    # with a reference of that speed: in a hiss, half a sample of difference already matters.
-    speed = _speed(heard, reference[first:last + 1], start)
-    adjusted = round(rate / (1 + speed) / 10) * 10 if speed else rate
-    versions = [resample(source, adjusted, shift=quarter / 4) for quarter in range(4)]
-    scale = len(versions[0]) / len(reference)
-    first, last = int(first * scale), min(int(last * scale), len(versions[0]) - 1)
-    match = _follow(heard, [v[first:last + 1] for v in versions], start, loud, stopped)
-    match.speed = speed
-    return match
+    heard_steps, wanted_steps = loudness(heard[earliest:end]), loudness(reference)
+    if stopped is not None:
+        # The moment of the interruption is known only roughly, so leave out the last 50 ms.
+        wanted_steps = wanted_steps[:max(PIECE, (stopped - earliest) // HOP - 20)]
+    wanted = _decibels(wanted_steps, max(map(sum, wanted_steps)) / BANDS)
+
+    def follow(begin):
+        """The differences of all pieces from there on, and how far the speech lagged at each."""
+        near = heard_steps[begin:begin + len(wanted) + PIECE]
+        got = _decibels(near, max(max(map(sum, near)) / BANDS, 1e-9))
+        silent = [-float(DEPTH)] * BANDS
+
+        def difference(at, lag, steps):
+            pairs = [(wanted[i], got[i + lag] if 0 <= i + lag < len(got) else silent)
+                     for i in range(at, min(at + steps, len(wanted)))]
+            return sum(abs(a - b) for x, y in pairs for a, b in zip(x, y)) / BANDS / len(pairs)
+
+        lag, reach, found = 0, 1, []
+        for at in range(0, max(1, len(wanted) - PIECE // 2), PIECE):
+            if max(max(step) for step in wanted[at:at + PIECE]) < -25:  # a pause: no place to hold on to
+                found.append((difference(at, lag, PIECE), lag))
+                reach += 1
+                continue
+            score, _, lag = min((difference(at, lag + move, PIECE), abs(move), lag + move)
+                                for move in range(-reach, reach + 1))
+            found.append((score, lag))
+            reach = 1
+        return found
+
+    # Find the beginning by its first 0.3 seconds.
+    opening = wanted[:60]
+    level = max(max(map(sum, heard_steps)) / BANDS, 1e-9)
+    levels = _decibels(heard_steps, level)
+    begin = min(range(0, max(1, min((latest - earliest) // HOP, len(levels) - len(opening)))),
+                key=lambda b: sum(abs(p - q) for x, y in zip(opening, levels[b:]) for p, q in zip(x, y)))
+    found = follow(begin)
+    scores = [score for score, _ in found]
+    start = _onset(heard, earliest + begin * HOP, loud / 100)
+    worst = max(scores)
+
+    lags = [lag for _, lag in found]
+    if sum(scores[:3]) / len(scores[:3]) > PIECE_LIMIT:
+        return Match("there is sound, but it is not these words in this voice and speed", start, difference=worst)
+    if worst > PIECE_LIMIT:
+        piece = next(i for i, score in enumerate(scores) if score > PIECE_LIMIT)
+        at = earliest + (begin + piece * PIECE + lags[piece]) * HOP
+        silent = max(map(abs, heard[at + PIECE * HOP // 4:at + PIECE * HOP]), default=0) < max(map(abs, window)) / 50
+        return Match(f"{'the speech drops out' if silent else 'the sound stops matching the words'} "
+                     f"{piece / 10:.1f} seconds in", start, difference=worst)
+    hole = _dropout(heard, reference[:len(wanted) * HOP], earliest + begin * HOP, lags)
+    if hole is not None:
+        return Match(f"the speech drops out for a moment {hole / RATE:.1f} seconds in", start, difference=worst)
+    if sum(scores) / len(scores) > MEAN_LIMIT:
+        return Match("the sound is only roughly like these words", start, difference=worst)
+    lag = found[-1][1]
+    speed = lag / len(wanted)
+    if abs(speed) > SPEED_LIMIT + 2 / len(wanted):  # a short text cannot be measured as closely
+        return Match(f"the speech plays {abs(speed) * 100:.0f}% too {'slow' if speed > 0 else 'fast'}", start,
+                     difference=worst, speed=speed)
+    length = len(reference) + lag * HOP if stopped is None else stopped - start
+    before = heard[max(0, start - RATE // 50):start - RATE // 200]
+    alone = max(map(abs, before), default=0) < AUDIBLE
+    return Match("", start, start + length, start - (first - sounding), alone, worst, speed)
 
 
-def _speed(heard, reference, start):
-    trail, position = [], start
-    for at in range(0, len(reference) - PIECE, PIECE):
-        reach = 2 * DRIFT if not trail else DRIFT * (1 + (at - trail[-1][0]) // PIECE)
-        score, found = best_lag(heard, reference[at:at + PIECE], range(position + at - reach, position + at + reach + 1))
-        if score >= 0.9:
-            position = found - at
-            trail.append((at, position))
-    if len(trail) < 2 or trail[-1][0] - trail[0][0] < RATE // 2:
-        return 0.0
-    return (trail[-1][1] - trail[0][1]) / (trail[-1][0] - trail[0][0])
+def _onset(heard, near, threshold):
+    """The exact sample at which the speech becomes audible, close to where its bands say it does."""
+    threshold = max(threshold, AUDIBLE)
+    for i in range(max(0, near - RATE * 15 // 1000), min(len(heard), near + RATE * 25 // 1000)):
+        if abs(heard[i]) > threshold:
+            return i
+    return near
 
 
-def _follow(heard, versions, start, loud, stopped):
-    """`versions` is the reference, and the same moved by one, two and three quarters of a sample."""
-    exact = versions[0]
-    scores, position = [], start
-    for at in range(0, len(exact) - TICK + 1, PIECE):
-        piece = exact[at:at + PIECE]
-        here = at / RATE
-        if stopped is not None and position + at + len(piece) > stopped:
-            break
-        part = heard[position + at:position + at + len(piece)]
-        if max(map(abs, piece)) < loud / 20:  # a pause between words
-            if part and max(map(abs, part)) > loud / 4:
-                return Match(f"there is sound in the pause {here:.1f} seconds into the speech", start)
-            continue
-        near = range(position + at - DRIFT, position + at + DRIFT + 1)
-        score, found = max((best_lag(heard, v[at:at + PIECE], near) for v in versions), key=lambda pair: pair[0])
-        if score < ALIKE:
-            if not part or max(map(abs, part)) < loud / 50:
-                return Match(f"the speech drops out {here:.1f} seconds in", start, likeness=score)
-            for want, got in zip(peaks(piece, HOLE), peaks(part, HOLE)):
-                if want > loud / 8 and got < want / 10:
-                    return Match(f"the speech drops out for a moment {here:.1f} seconds in", start, likeness=score)
-            # A stall shifts everything after it, so look for the piece a little earlier and later.
-            moved, later = best_lag(heard, piece, range(position + at - RATE // 10, position + at + RATE // 2))
-            if moved >= ALIKE:
-                return Match(f"the speech stalls or skips for {abs(later - at - position) * 1000 // RATE} ms, "
-                             f"{here:.1f} seconds in", start, likeness=score)
-            return Match(f"the sound stops matching the words {here:.1f} seconds in", start, likeness=score)
-        position = found - at
-        scores.append(score)
-        gain = math.sumprod(heard[found:found + len(piece)], piece) / math.sumprod(piece, piece)
-        for want, got in zip(peaks(piece, HOLE), peaks(heard[found:found + len(piece)], HOLE)):
-            if want > loud / 8 and got < want * gain / 10:
-                return Match(f"the speech drops out for a moment {here:.1f} seconds in", start, likeness=score)
-    end = position + len(exact) if stopped is None else stopped
-    return Match("", start, end, min(scores, default=0.0))
+def _dropout(heard, reference, start, lags):
+    """The first place where the reference is loud all around and the recording is silent for 10 ms."""
+    wanted = peaks(reference, HOP)
+    got = peaks(heard[start:start + len(reference) + (max(lags) + 4) * HOP], HOP)
+    gain = max(got, default=0) / max(wanted)
+    # Measure both alike, in the louder half of each 10 ms: a low voice is quiet between its pulses.
+    steady = [max(pair) for pair in zip(wanted, wanted[1:])]
+    for i in range(4, len(steady) - 4):
+        at = i + lags[min(i // PIECE, len(lags) - 1)]
+        around = min(steady[i - 4:i + 5])  # speech has real gaps, and this keeps clear of them
+        if around > max(wanted) / 16 and 0 <= at < len(got) - 1 and max(got[at:at + 2]) < around * gain / 6:
+            return i * HOP
+    return None
 
 
 def clipped(data):
@@ -187,13 +221,16 @@ def clipped(data):
     return worst
 
 
+TEN_MS = RATE // 100
+
+
 def sounds(samples, shortest=RATE // 50, join=RATE // 10):
     """Every stretch of sound as (start, end), with gaps shorter than `join` closed."""
     found = []
     for i, peak in enumerate(peaks(samples)):
         if peak >= AUDIBLE:
-            if found and i * TICK - found[-1][1] < join:
-                found[-1][1] = (i + 1) * TICK
+            if found and i * TEN_MS - found[-1][1] < join:
+                found[-1][1] = (i + 1) * TEN_MS
             else:
-                found.append([i * TICK, (i + 1) * TICK])
+                found.append([i * TEN_MS, (i + 1) * TEN_MS])
     return [(a, b) for a, b in found if b - a >= shortest]
