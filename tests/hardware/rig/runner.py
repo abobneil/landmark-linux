@@ -130,6 +130,7 @@ class Runner:
         recorder = trace = clock = None
         groups = group_steps(test.steps)
         origin = None
+        self.speed = None  # words a minute, once a test has changed it
         self._prepare_references(test.steps)  # now, so that the laptop is idle while it is listened to
         try:
             recorder = capture.Recorder(self.settings["HEADLAND_KVM_AUDIO"])
@@ -202,6 +203,7 @@ class Runner:
     def _pace(self, group, trace, clock):
         """Wait until the expected speech is over. False when it went wrong, so the test can stop."""
         wanted = [s for s in group.expected if s.kind == "expect"]
+        self.speed = next((int(s.text) for s in group.expected if s.kind == "rate"), self.speed)
         quiet = max([SETTLE] + [s.limit for s in group.expected if s.kind == "silence"])
         base = RESTART_LIMIT if group.action.kind.startswith("restart") else LIMIT
         deadline = max(group.at, time.monotonic()) + max([base] + [s.limit for s in wanted if s.limit]) + GRACE
@@ -227,8 +229,12 @@ class Runner:
                 time.sleep(0.01)
             deadline = time.monotonic() + (step.limit or base) + GRACE
             if step.interrupted:
-                time.sleep(0.45)  # let enough of it sound to recognise it
-                return True       # the next action interrupts it
+                # Let enough of it sound to recognise it. The next action then interrupts a loud part.
+                rate, data = self.target.reference(step.text, self.speed)
+                moment = sound.loud_moment(array.array("h", data), rate, 0.45)
+                begun = spoken[count - 1].times.get("started", time.monotonic())
+                time.sleep(max(0.0, begun + moment - time.monotonic()))
+                return True
         time.sleep(quiet)
         return len(said()) == len(wanted)
 

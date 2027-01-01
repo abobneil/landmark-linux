@@ -211,6 +211,18 @@ def _dropout(heard, reference, start, lags):
     return None
 
 
+def loud_moment(source, rate, after):
+    """The first moment, in seconds from the first sound, from `after` on in which the speech is loud
+    for 120 ms. Interrupting it in a pause would prove nothing."""
+    reference = resample(source, rate)
+    first = next(i for i, s in enumerate(reference) if abs(s) > 32)
+    levels = peaks(reference[first:])
+    for i in range(int(after * 100), len(levels) - 12):
+        if min(levels[i:i + 12]) > max(levels) / 8:
+            return (i + 4) / 100
+    return after
+
+
 def clipped(data):
     """How many samples sit at full scale next to another one that does: a flattened wave."""
     worst = 0
