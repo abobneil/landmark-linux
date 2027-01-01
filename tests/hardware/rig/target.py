@@ -50,6 +50,8 @@ class Target:
 
     def reboot(self, timeout=150):
         """Restart the laptop and wait until ssh answers again."""
+        if self.run(f"systemctl is-enabled {self.service} || true").strip() != b"enabled":
+            raise RigError(f"{self.service} is not set to start with the laptop, so restarting it proves nothing")
         old = self.run("cat /proc/sys/kernel/random/boot_id")
         self.root("systemctl reboot", check=False)
         self.disconnect()

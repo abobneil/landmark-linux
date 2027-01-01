@@ -4,6 +4,7 @@ import random
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from rig import keyboard, runner, script, sound  # noqa: E402
@@ -169,6 +170,23 @@ class Keys(unittest.TestCase):
 
     def test_names_in_the_trace(self):
         self.assertEqual(keyboard.traced_name("Caps Lock+Tab"), "capslock+tab")
+
+
+class Whole(unittest.TestCase):
+    """A whole run with everything but the judgement replaced."""
+
+    def test_a_test_that_stops_early_never_passes(self):
+        made = runner.Runner(None, None, {"HEADLAND_KVM_AUDIO": "", "HEADLAND_KVM_VIDEO": ""})
+        made.target = mock.Mock(restart_shell=lambda: 1.0)
+        made._pace = lambda *_: False
+        made._judge = lambda *_: None
+        test = script.parse('Test: x\nrestart Headland\nexpect "A"\npress Down\nexpect "B"')
+        with mock.patch.multiple(runner, Clock=mock.Mock(), Trace=mock.Mock(return_value=mock.Mock(raw=b""))), \
+                mock.patch.multiple(runner.capture, Recorder=mock.Mock(), screenshot=mock.Mock()), \
+                mock.patch.object(runner.time, "sleep"):
+            result = made.run(test, lambda name: mock.Mock())
+        self.assertEqual(len(result.failures), 1)
+        self.assertIn("line 4: never reached", result.failures[0])
 
 
 if __name__ == "__main__":

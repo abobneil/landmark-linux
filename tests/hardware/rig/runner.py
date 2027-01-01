@@ -163,6 +163,10 @@ class Runner:
         if boot_note:
             result.notes.append(boot_note)
         self._judge(result, groups, trace, recording, clock, origin)
+        left = [g for g in groups if not g.at]
+        if left and not result.failures:
+            # Everything came in the end, but too late for the test to wait for it.
+            result.failures.append(f"line {left[0].action.line}: never reached, the shell took too long before it")
         if result.failures and not capture.screenshot(self.settings["HEADLAND_KVM_VIDEO"], keep("screen.png")):
             result.notes.append("no screenshot: the KVM's video is busy or missing")
         return result
