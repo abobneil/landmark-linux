@@ -1,0 +1,21 @@
+Test: A letter moves to the next item that starts with it
+
+restart Headland
+expect a sound within 3 seconds
+expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press s
+expect "Settings, 2 of 4"
+press s
+expect "Shut down, 4 of 4"
+press s
+expect "Settings, 2 of 4"
+press h
+expect "Help, 3 of 4"
+press h
+expect "Help, 3 of 4"
+press n
+expect "Notes, 1 of 4"
+press x
+expect "Nothing starts with X"
+press Down
+expect "Settings, 2 of 4"

@@ -1,0 +1,24 @@
+Test: Faster and slower, with Insert and with Caps Lock
+
+restart Headland
+expect a sound within 3 seconds
+expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press Insert+Control+Up
+speech is now 200 words a minute
+expect "200 words a minute"
+press Caps Lock+Control+Up
+speech is now 225 words a minute
+expect "225 words a minute"
+press Down
+expect "Settings, 2 of 4"
+press Caps Lock+Control+Down
+speech is now 200 words a minute
+expect "200 words a minute"
+press Insert+Control+Down
+speech is now 175 words a minute
+expect "175 words a minute"
+press Insert+Control+Down
+speech is now 150 words a minute
+expect "150 words a minute"
+press Up
+expect "Notes, 1 of 4"

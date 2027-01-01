@@ -1,0 +1,120 @@
+"""Reads the test files. The README explains the language to the people who write them."""
+import re
+from dataclasses import dataclass
+
+from . import keyboard
+
+
+class ScriptError(Exception):
+    pass
+
+
+@dataclass
+class Step:
+    line: int
+    kind: str            # restart shell, restart computer, press, type, expect, sound, silence, rate, key to sound
+    text: str = ""
+    limit: float | None = None
+    interrupted: bool = False
+    failed: bool = False
+    unspoken: bool = False
+    key_limit: bool = False  # the limit is the one for key to sound
+
+
+@dataclass
+class Test:
+    name: str
+    steps: list
+
+
+TIME = r"(\d+(?:\.\d+)?) (milliseconds?|ms|seconds?|s)"
+WITHIN = rf"(?: within {TIME})?"
+QUOTED = r'"([^"]+)"'
+
+
+def seconds(number, unit):
+    if number is None:
+        return None
+    return float(number) / (1000 if unit.startswith("m") else 1)
+
+
+PATTERNS = [
+    (r"restart Headland", lambda m: ("restart shell", {})),
+    (r"restart the computer", lambda m: ("restart computer", {})),
+    (r"press (.+)", lambda m: ("press", {"text": m[1]})),
+    (rf"type {QUOTED}", lambda m: ("type", {"text": m[1]})),
+    (r"expect key to sound within the limit", lambda m: ("key to sound", {})),
+    (rf"expect interrupted sound{WITHIN}",
+     lambda m: ("sound", {"limit": seconds(m[1], m[2]), "interrupted": True})),
+    (rf"expect unspoken {QUOTED}", lambda m: ("expect", {"text": m[1], "unspoken": True})),
+    (rf"expect {QUOTED} within the key to sound limit", lambda m: ("expect", {"text": m[1], "key_limit": True})),
+    (rf"expect a sound{WITHIN}", lambda m: ("sound", {"limit": seconds(m[1], m[2])})),
+    (rf"expect silence for {TIME}", lambda m: ("silence", {"limit": seconds(m[1], m[2])})),
+    (rf"expect interrupted {QUOTED}{WITHIN}",
+     lambda m: ("expect", {"text": m[1], "limit": seconds(m[2], m[3]), "interrupted": True})),
+    (rf"expect failure of {QUOTED}", lambda m: ("expect", {"text": m[1], "failed": True})),
+    (rf"expect {QUOTED}{WITHIN}", lambda m: ("expect", {"text": m[1], "limit": seconds(m[2], m[3])})),
+    (r"speech is now (\d+) words a minute", lambda m: ("rate", {"text": m[1]})),
+]
+ACTIONS = {"restart shell", "restart computer", "press", "type"}
+
+
+def misplaced(step, steps):
+    """Why `step` cannot follow `steps`, or "". A line that would not be checked is never accepted."""
+    before = steps[-1] if steps else None
+    acting = step.kind in ACTIONS
+    if step.kind.startswith("restart") != (not steps):
+        return "a test starts with 'restart Headland' or 'restart the computer', and has only one of them"
+    if not before:
+        return ""
+    if before.kind == "key to sound":
+        return "'expect key to sound within the limit' has to be the last step"
+    if before.interrupted and not acting:
+        return "after 'expect interrupted' comes the key press that interrupts"
+    if before.unspoken and not (step.kind == "sound" and step.interrupted):
+        return "after 'expect unspoken' comes 'expect interrupted sound'"
+    if before.kind == "silence" and not acting and step.kind != "key to sound":
+        return "after 'expect silence' comes the next key press"
+    if step.unspoken and not before.kind.startswith("restart"):
+        return "'expect unspoken' comes right after the restart"
+    if step.kind == "sound" and not (before.kind.startswith("restart") or before.unspoken):
+        return "only the startup sound can be expected, right after the restart"
+    if step.key_limit and before.kind != "press":
+        return "the key to sound limit is for the first words after a key press"
+    return ""
+
+
+def parse(source, path=""):
+    name, steps = None, []
+    for number, line in enumerate(source.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        where = f"{path} line {number}"
+        if line.startswith("Test:"):
+            if name:
+                raise ScriptError(f"{where}: a file holds one test")
+            name = line[5:].strip()
+            continue
+        for pattern, build in PATTERNS:
+            if match := re.fullmatch(pattern, line):
+                kind, fields = build(match)
+                break
+        else:
+            raise ScriptError(f"{where}: cannot understand {line!r}")
+        step = Step(number, kind, **fields)
+        try:
+            if kind == "press":
+                keyboard.parse_combination(step.text)
+        except ValueError as error:
+            raise ScriptError(f"{where}: {error}")
+        if kind == "type" and not all(c in keyboard.CHARACTERS for c in step.text):
+            raise ScriptError(f"{where}: the KVM's US keyboard cannot type that")
+        if problem := misplaced(step, steps):
+            raise ScriptError(f"{where}: {problem}")
+        steps.append(step)
+    if not name or not steps:
+        raise ScriptError(f"{path}: a test needs a 'Test:' line and steps")
+    if steps[-1].interrupted or steps[-1].unspoken:
+        raise ScriptError(f"{path} line {steps[-1].line}: the key press that interrupts is missing")
+    return Test(name, steps)

@@ -1,0 +1,15 @@
+# A test stand-in for Headland's shell. The rig installs it for one run and removes it again.
+[Unit]
+Description=Stand-in for the Headland shell
+DefaultDependencies=no
+After=systemd-udevd.service local-fs.target
+Conflicts=shutdown.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/headland-standin/standin.py
+Environment=HEADLAND_SPEECH_TRACE=/run/headland-standin/speech-trace.jsonl
+Environment=STANDIN_FAULT=/usr/local/lib/headland-standin/fault
+Environment=HEADLAND_AUDIO_DEVICE=@AUDIO@
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,24 @@
+Test: Shutting down asks first, and starts on No
+# This test never chooses Yes: that would turn the laptop off.
+
+restart Headland
+expect a sound within 3 seconds
+expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press End
+expect "Shut down, 4 of 4"
+press Enter
+expect "Shut down the computer? No, 1 of 2."
+press Enter
+expect "Launcher. Shut down, 4 of 4."
+press Enter
+expect "Shut down the computer? No, 1 of 2."
+press Escape
+expect "Launcher. Shut down, 4 of 4."
+press Enter
+expect "Shut down the computer? No, 1 of 2."
+press Down
+expect "Yes, 2 of 2"
+press Up
+expect "No, 1 of 2"
+press Enter
+expect "Launcher. Shut down, 4 of 4."
