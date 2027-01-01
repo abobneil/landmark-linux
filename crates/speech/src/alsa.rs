@@ -224,8 +224,10 @@ impl Config {
 /// gives the same error as for a sound card that is not there.
 fn is_known(name: &str) -> bool {
     let number = |text: &str| (0..32).any(|number| number.to_string() == text);
+    // Linux has room for 15 letters in the name of a card.
     let word = |text: &str| {
-        text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        text.len() <= 15
+            && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             && text.contains(|c: char| !c.is_ascii_digit())
     };
     let plughw = name.strip_prefix("plughw:");
@@ -511,7 +513,7 @@ mod tests {
         sound.write(&[0; 2000]).unwrap();
         assert!(sound.waiting().is_ok());
         // No computer has this many sound cards.
-        for name in ["plughw:31,7", "plughw:No_such_card,31"] {
+        for name in ["plughw:31,7", "plughw:No_such_card_15,31"] {
             assert_eq!(AlsaSound::new(name).write(&[0]), Err(NoSound::Absent));
             assert_eq!(AlsaSound::check_name(name), Ok(()));
         }
@@ -539,6 +541,7 @@ mod tests {
             "plughw:0,",
             "plughw:,0",
             "plughw:32,0",
+            "plughw:No_such_card__16,0",
             "plughw:0",
             "plughw",
             "plughw:0,3.slave.pcm",
