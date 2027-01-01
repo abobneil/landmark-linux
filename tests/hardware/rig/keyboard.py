@@ -44,10 +44,11 @@ def parse_combination(text):
     return keys
 
 
-def traced_name(text):
-    """The name the shell's trace gives to a key or combination: 'Insert + Tab' -> 'insert+tab'."""
+def traced_names(text):
+    """What the shell's trace says while a combination is pressed: 'Insert+Tab' -> insert, insert+tab."""
     names = ["".join(part.lower().split()) for part in text.split("+")]
-    return "+".join("control" if name == "ctrl" else name for name in names)
+    names = ["control" if name == "ctrl" else name for name in names]
+    return ["+".join(names[:count]) for count in range(1, len(names) + 1)]
 
 
 def frame(command, data=b""):
@@ -70,7 +71,7 @@ class Keyboard:
     def close(self):
         try:
             self._report(0, [])
-        except RigError:
+        except (RigError, OSError):  # it does not answer, or is gone
             pass
         self.port.close()
 

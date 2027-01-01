@@ -32,22 +32,25 @@ MISTAKES = {
     # With a real restart, because the HDMI link coming up must not pass for the startup sound.
     "no startup sound": r"silence: no sound was heard here",
 }
-OTHER_TESTS = {"sluggish": "standin/tests/key-to-sound.test",
+OTHER_TESTS = {"sluggish": "standin/prove-key-to-sound.test",
                "goes on": "standin/prove-stopping.test", "no startup sound": "tests/startup.test"}
 
 
 def install(target, folder, audio, real):
     """The real shell, if there is one, steps aside and is brought back by remove().
 
-    Both can be repeated, and both can break off anywhere: the note that the real shell was
-    enabled is written before it is disabled, and deleted only after it is enabled again.
+    Both can be repeated, and both can break off anywhere: the note how to bring the
+    real shell back is written before it is disabled, and deleted only after it is back.
     """
     if target.run("command -v python3 espeak-ng || true").count(b"\n") < 2:
         raise RigError("the stand-in needs python3 and espeak-ng on the laptop")
     target.root(f"""systemctl stop {UNIT} 2>/dev/null
         mkdir -p {PLACE} || exit 1
-        if systemctl is-enabled -q {real} 2>/dev/null; then
-            echo {real} > {PLACE}/restore.new && sync && mv {PLACE}/restore.new {PLACE}/restore || exit 1
+        back=
+        systemctl is-active -q {real} && back="start {real}"
+        systemctl is-enabled -q {real} 2>/dev/null && back="enable --now {real}"
+        if [ -n "$back" ]; then
+            echo "$back" > {PLACE}/restore.new && sync && mv {PLACE}/restore.new {PLACE}/restore || exit 1
         fi
         systemctl disable --now {real} 2>/dev/null
         rm -rf {PLACE}/fault /run/headland-standin""")
@@ -59,7 +62,7 @@ def install(target, folder, audio, real):
 
 def remove(target):
     target.root(f"""systemctl disable --now {UNIT} 2>/dev/null
-        if [ -s {PLACE}/restore ]; then systemctl enable --now "$(cat {PLACE}/restore)" && sync || exit 1; fi
+        if [ -s {PLACE}/restore ]; then systemctl $(cat {PLACE}/restore) && sync || exit 1; fi
         rm -rf {PLACE} /etc/systemd/system/{UNIT} /run/headland-standin
         systemctl daemon-reload; systemctl reset-failed {UNIT} 2>/dev/null; true""")
 

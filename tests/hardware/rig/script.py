@@ -12,8 +12,7 @@ class ScriptError(Exception):
 @dataclass
 class Step:
     line: int
-    kind: str            # restart shell, restart computer, press, type, type secret, expect, sound, silence, rate,
-                         # key to sound
+    kind: str            # restart shell, restart computer, press, type, expect, sound, silence, rate, key to sound
     text: str = ""
     limit: float | None = None
     interrupted: bool = False
@@ -24,7 +23,6 @@ class Step:
 class Test:
     name: str
     steps: list
-    path: str = ""
 
 
 TIME = r"(\d+(?:\.\d+)?) (milliseconds?|ms|seconds?|s)"
@@ -42,7 +40,6 @@ PATTERNS = [
     (r"restart Headland", lambda m: ("restart shell", {})),
     (r"restart the computer", lambda m: ("restart computer", {})),
     (r"press (.+)", lambda m: ("press", {"text": m[1]})),
-    (rf"type secret {QUOTED}", lambda m: ("type secret", {"text": m[1]})),
     (rf"type {QUOTED}", lambda m: ("type", {"text": m[1]})),
     (r"expect key to sound within the limit", lambda m: ("key to sound", {})),
     (rf"expect a sound{WITHIN}", lambda m: ("sound", {"limit": seconds(m[1], m[2])})),
@@ -53,7 +50,7 @@ PATTERNS = [
     (rf"expect {QUOTED}{WITHIN}", lambda m: ("expect", {"text": m[1], "limit": seconds(m[2], m[3])})),
     (r"speech is now (\d+) words a minute", lambda m: ("rate", {"text": m[1]})),
 ]
-ACTIONS = {"restart shell", "restart computer", "press", "type", "type secret"}
+ACTIONS = {"restart shell", "restart computer", "press", "type"}
 
 
 def steps_since_action(steps):
@@ -85,7 +82,7 @@ def parse(source, path=""):
                 keyboard.parse_combination(step.text)
         except ValueError as error:
             raise ScriptError(f"{where}: {error}")
-        if kind.startswith("type") and not all(c in keyboard.CHARACTERS for c in step.text):
+        if kind == "type" and not all(c in keyboard.CHARACTERS for c in step.text):
             raise ScriptError(f"{where}: the KVM's US keyboard cannot type that")
         if not steps and kind not in ("restart shell", "restart computer"):
             raise ScriptError(f"{where}: a test starts with 'restart Headland' or 'restart the computer'")
@@ -98,4 +95,6 @@ def parse(source, path=""):
         steps.append(step)
     if not name or not steps:
         raise ScriptError(f"{path}: a test needs a 'Test:' line and steps")
-    return Test(name, steps, path)
+    if steps[-1].interrupted:
+        raise ScriptError(f"{path} line {steps[-1].line}: after 'expect interrupted' comes the key press that interrupts")
+    return Test(name, steps)

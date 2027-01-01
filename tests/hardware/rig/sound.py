@@ -101,18 +101,29 @@ class Match:
     speed: float = 0.0       # how much slower than the reference it played: 0.002 is 0.2%
 
 
+@functools.lru_cache(maxsize=64)
+def _trimmed(source, rate):
+    """(the audible part, samples of soft sound before it, peak) of a reference, at RATE."""
+    reference = resample(source, rate)
+    loud = max(map(abs, reference))
+    first = next(i for i, s in enumerate(reference) if abs(s) > loud / 100)
+    last = len(reference) - next(i for i, s in enumerate(reversed(reference)) if abs(s) > loud / 100)
+    sounding = next(i for i, s in enumerate(reference) if abs(s) > 32)
+    return reference[first:last], first - sounding, loud
+
+
+@functools.lru_cache(maxsize=64)
+def _reference_loudness(source, rate):
+    return loudness(_trimmed(source, rate)[0])
+
+
 def compare(heard, source, rate, earliest, latest, over=None, stopped=None):
     """Look for the speech `source` in `heard`, beginning between the samples `earliest` and `latest`.
 
     `source` has `rate` samples a second. By the sample `over` the speech should have ended. With
     `stopped`, it was interrupted at about that sample of `heard`: only what came before counts.
     """
-    reference = resample(source, rate)
-    loud = max(map(abs, reference))
-    first = next(i for i, s in enumerate(reference) if abs(s) > loud / 100)
-    last = len(reference) - next(i for i, s in enumerate(reversed(reference)) if abs(s) > loud / 100)
-    sounding = next(i for i, s in enumerate(reference) if abs(s) > 32)
-    reference = reference[first:last]
+    reference, lead, loud = _trimmed(tuple(source), rate)
 
     earliest = max(0, earliest)
     end = (latest + len(reference) + RATE // 10) if stopped is None else stopped
@@ -123,10 +134,13 @@ def compare(heard, source, rate, earliest, latest, over=None, stopped=None):
     if max(map(abs, window)) < TOO_QUIET:
         return Match("the speech is far too quiet")
 
-    heard_steps, wanted_steps = loudness(heard[earliest:end]), loudness(reference)
-    if stopped is not None:
+    heard_steps = loudness(heard[earliest:end])
+    if stopped is None:
+        wanted_steps = _reference_loudness(tuple(source), rate)
+    else:
         # The moment of the interruption is known only roughly, so leave out the last 50 ms.
-        wanted_steps = wanted_steps[:max(PIECE, (stopped - earliest) // HOP - 20)]
+        count = max(PIECE, (stopped - earliest) // HOP - 20)
+        wanted_steps = loudness(reference[:count * HOP + WINDOW])[:count]
     wanted = _decibels(wanted_steps, max(map(sum, wanted_steps)) / BANDS)
 
     def follow(begin):
@@ -185,7 +199,7 @@ def compare(heard, source, rate, earliest, latest, over=None, stopped=None):
     length = len(reference) + lag * HOP if stopped is None else stopped - start
     before = heard[max(0, start - RATE // 50):start - RATE // 200]
     alone = max(map(abs, before), default=0) < AUDIBLE
-    return Match("", start, start + length, start - (first - sounding), alone, worst, speed)
+    return Match("", start, start + length, start - lead, alone, worst, speed)
 
 
 def _onset(heard, near, threshold):

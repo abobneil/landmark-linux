@@ -45,7 +45,7 @@ def percentile(values, percent):
 def measure(target, keyboard, settings):
     device = target.audio_device()
     target.root(f"systemctl stop {target.service}")  # the probe needs the sound device
-    recorder = clock = None
+    recorder = clock = process = None
     events, sent = [], []
     try:
         recorder = capture.Recorder(settings["HEADLAND_KVM_AUDIO"])
@@ -69,10 +69,16 @@ def measure(target, keyboard, settings):
         if process.returncode:
             raise RigError(f"the delay probe failed: {process.stderr.read().decode().strip()[-200:]}")
     finally:
-        recording = recorder.stop() if recorder else None
-        if clock:
-            clock.stop()
-        target.root(f"systemctl start {target.service}")
+        try:
+            recording = recorder.stop() if recorder else None
+            if clock:
+                clock.stop()
+        finally:
+            stop = ""
+            if process and process.poll() is None:  # broken off: the probe still holds the sound device
+                process.kill()
+                stop = f"kill {events[0]['ready']}; " if events else ""
+            target.root(f"{stop}systemctl start {target.service}")
     return evaluate(events, sent, recording, clock)
 
 

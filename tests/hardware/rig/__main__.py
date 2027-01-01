@@ -119,7 +119,6 @@ def main():
     parser.add_argument("tests", nargs="*")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--stand-in", action="store_true")
     parser.add_argument("--prove", action="store_true")
     parser.add_argument("--remove-stand-in", action="store_true")
     parser.add_argument("--results", default="results")
@@ -131,24 +130,23 @@ def main():
     results = Path(options.results)
     results.mkdir(parents=True, exist_ok=True)
     report = Report(results, options.keep)
-    lock = keyboard = target = None
+    lock = keyboard = target = runner = None
     installed = False
     sockets = tempfile.mkdtemp(prefix="rig-")
     ok = False
+    code = 2
     try:
-        standard = HERE / "standin" / "tests" if options.stand_in else HERE / "tests"
-        tests = read_tests(options.tests or sorted(standard.glob("*.test")))
+        tests = read_tests(options.tests or sorted((HERE / "tests").glob("*.test")))
         lock = take_lock(Path(settings["HEADLAND_RIG_LOCK"]).expanduser())
         real = settings["HEADLAND_SERVICE"]
-        if options.stand_in or options.prove or options.remove_stand_in:
+        if options.prove or options.remove_stand_in:
             settings.update(standin.SETTINGS)
         target = Target(settings, sockets)
         if options.remove_stand_in:
             standin.remove(target)
             print("The stand-in is gone from the laptop.")
-            ok = True
             return 0
-        if options.stand_in or options.prove:
+        if options.prove:
             installed = True
             standin.install(target, HERE / "standin", settings["HEADLAND_AUDIO_DEVICE"], real)
         report.version = target.version()
@@ -172,25 +170,29 @@ def main():
         else:
             report.say(f"{passed} of {len(report.results)} passed.")
         report.finish(target, runner.bench)
-        return 0 if ok else 1
+        code = 0 if ok else 1
     except (RigError, script.ScriptError, OSError) as error:
         # Not a failed test: nothing was learned about Headland.
         report.say(f"RIG PROBLEM: {error}")
         report.finish()
-        return 2
     finally:
+        # Whatever happened, the real shell runs again at the end, and at its beginning.
+        if keyboard:
+            keyboard.close()
         try:
-            if keyboard:
-                keyboard.close()
             if installed:
                 standin.remove(target)
+            elif runner:
+                target.restart_shell()
         except RigError as error:
-            print(f"RIG PROBLEM: the stand-in may still be on the laptop, use --remove-stand-in: {error}")
+            print(f"RIG PROBLEM: the laptop is not as it was. {'Use --remove-stand-in. ' if installed else ''}{error}")
+            code = 2
         if target:
             target.disconnect()
         shutil.rmtree(sockets, ignore_errors=True)
         if lock:
             lock.close()
+    return code
 
 
 sys.exit(main())

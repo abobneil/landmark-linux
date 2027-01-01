@@ -6,7 +6,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import RigError, capture, delay, limits, sound
-from .keyboard import traced_name
+from .keyboard import traced_names
 from .script import ACTIONS
 from .target import Clock, Trace
 
@@ -16,7 +16,7 @@ GRACE = 2.0          # how much longer to wait, so that "too slow" can be told f
 SETTLE = 0.4         # quiet time after the last expected speech, in which an extra one shows up
 BEFORE, AFTER = 0.05, 0.7   # the sound begins this much around the moment the trace says it started
 STOPS = 0.15         # interrupted speech has to be silent this long after the key press
-SHORT = 0.25         # interrupted speech shorter than this cannot be compared with anything
+SIGNAL = 0.6          # a sound that is not speech is no longer than this
 
 
 @dataclass
@@ -36,6 +36,7 @@ class Group:
     expected: list = field(default_factory=list)
     began: float = 0.0  # when its first key was sent, and its last one: Insert, then Tab
     at: float = 0.0
+    until: float = float("inf")  # when the next action began
     utterances: list = field(default_factory=list)
     keys: list = field(default_factory=list)
 
@@ -85,8 +86,11 @@ def quote(items):
     return ", ".join(f'"{x}"' for x in items)
 
 
-def word_problems(group):
-    """The exact words, in order: nothing missing, nothing extra, nothing cut off by surprise."""
+def word_problems(group, until=float("inf")):
+    """The exact words, in order: nothing missing, nothing extra, nothing cut off by surprise.
+
+    `until` is when the next key was sent: no speech that it interrupts can end before.
+    """
     wanted = [s for s in group.expected if s.kind == "expect"]
     got = group.utterances
     texts = [u.text for u in got]
@@ -115,6 +119,10 @@ def word_problems(group):
             continue
         elif step.interrupted and "cancelled" not in times:
             problems.append((step.line, f'"{item.text}" was not interrupted'))
+        elif step.interrupted and "started" not in times:
+            problems.append((step.line, f'"{item.text}" was announced but never started'))
+        elif step.interrupted and times["cancelled"] < until - 0.005:
+            problems.append((step.line, f'"{item.text}" stopped before the key that should interrupt it was pressed'))
         elif not step.interrupted and "cancelled" in times:
             problems.append((step.line, f'"{item.text}" was cancelled before it was finished'))
         elif not step.interrupted and not ("started" in times and "finished" in times):
@@ -159,7 +167,7 @@ class Runner:
                     trace = Trace(self.target)
                 elif group.action.kind == "press":
                     group.began, group.at = self.keyboard.press(group.action.text)
-                elif group.action.kind.startswith("type"):
+                elif group.action.kind == "type":
                     group.began, group.at = self.keyboard.type(group.action.text)
                 if not self._pace(group, trace, clock):
                     break
@@ -220,7 +228,7 @@ class Runner:
                     if u.times.get("queued", max(u.times.values())) >= group.began - 0.005]
 
         for count, step in enumerate(wanted, 1):
-            ends = {"finished", "cancelled", "failed"} | ({"started"} if step.interrupted else set())
+            ends = {"started", "failed"} if step.interrupted else {"finished", "cancelled", "failed"}
             while True:
                 spoken = said()
                 if [u.text for u in spoken[:count]] != [s.text for s in wanted[:len(spoken[:count])]]:
@@ -257,18 +265,18 @@ class Runner:
             until = following.began if following else float("inf")
             group.utterances = [u for u in utterances
                                 if group.began - 0.005 <= u.times.get("queued", max(u.times.values())) < until - 0.005]
+            group.until = until
             group.keys = [k for k in keys if group.began - 0.005 <= k[0] < until - 0.005]
         result.utterances = len(utterances)
 
         good = []
         for group in reached:
             if group.action.kind == "press":
-                # With a command key the shell traces that key first, then the combination.
-                wanted, traced = traced_name(group.action.text), [name for _, name in group.keys]
-                if not traced or traced[-1] != wanted:
-                    fail(group.action.line, f'{group.action.text} was pressed: the trace should say "{wanted}", '
+                wanted, traced = traced_names(group.action.text), [name for _, name in group.keys]
+                if traced != wanted:
+                    fail(group.action.line, f"{group.action.text} was pressed: the trace should say {quote(wanted)}, "
                                             f"it says {quote(traced) or 'nothing'}")
-            problems = word_problems(group)
+            problems = word_problems(group, group.until)
             for line, text in problems:
                 fail(line, text)
             if problems or result.failures:
@@ -276,8 +284,11 @@ class Runner:
             good.append(group)
         if not good:
             return
-        if recording.gap() > 0.02 and origin is None:
-            raise RigError(f"the recorder missed {recording.gap() * 1000:.0f} ms of sound")
+        # While the laptop restarts, its sound comes and goes. From its first words on it may not.
+        listening = min((min(u.times.values()) for u in good[0].utterances), default=good[0].at)
+        missed = recording.gap(listening if origin is not None else 0)
+        if missed > 0.02:
+            raise RigError(f"the recorder missed {missed * 1000:.0f} ms of sound")
         self._judge_sound(result, good, recording, fail, whole=len(good) == len(groups))
         if origin is not None and good[0].utterances and result.lags:
             # By the laptop's own clock, which starts with the kernel: ours cannot tell how that
@@ -333,7 +344,11 @@ class Runner:
                     if not found:
                         fail(step.line, "silence: no sound was heard here")
                         continue
-                    a, b = found[0][0] + begin, found[-1][1] + begin
+                    # One short sound. Anything after it is for the trace to explain.
+                    a, b = found[0][0] + begin, min(found[0][1], found[0][0] + int(SIGNAL * sound.RATE)) + begin
+                    if max(map(abs, heard[a:b])) < sound.TOO_QUIET:
+                        fail(step.line, "the sound here is far too quiet")
+                        return
                     explained.append((a, b))
                     previous_end = b
                     late = moment_of(a) - group.at
@@ -344,15 +359,12 @@ class Runner:
                 if step.kind != "expect":
                     continue
                 item = next(spoken)
-                if step.failed or "started" not in item.times:
-                    continue  # it failed, or was interrupted before it made any sound
+                if step.failed:
+                    continue
                 started = item.times["started"]
                 stopped = position(item.times["cancelled"]) if step.interrupted else None
                 ref_rate, ref_data = self.target.reference(item.text, rate)
                 reference = array.array("h", ref_data)
-                if stopped is not None and item.times["cancelled"] - started < SHORT:
-                    explained.append((position(started), position(item.times["cancelled"] + STOPS)))
-                    continue
                 # First, because clipping also bends the wave until it no longer matches the words.
                 ended = item.times.get("finished", item.times.get("cancelled"))
                 a, b = recording.sample_at(started), recording.sample_at(ended)
@@ -404,6 +416,9 @@ def judge_key_to_sound(delays, bench):
     if len(delays) < limits.KEY_TO_SOUND_PRESSES:
         return f"only {len(delays)} presses could be measured, it takes {limits.KEY_TO_SOUND_PRESSES}", "no result"
     own = [d - bench.total for d in delays]
+    if min(own) <= 0:
+        raise RigError(f"the test bench cannot add {bench.total * 1000:.0f} ms when a whole press to sound took "
+                       f"{min(delays) * 1000:.0f} ms, so its own delay was measured wrongly")
     reached, limit = delay.percentile(own, 95), limits.KEY_TO_SOUND
     summary = (f"key to sound in the shell itself: 95th percentile {reached * 1000:.1f} ms, median "
                f"{delay.percentile(own, 50) * 1000:.1f} ms, worst {max(own) * 1000:.1f} ms, {len(own)} presses, "

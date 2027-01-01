@@ -59,7 +59,7 @@ def play_clicks(name):
 
 
 threading.Thread(target=watch_keys, daemon=True).start()
-say(ready=True)
+say(ready=os.getpid())
 play_clicks(sys.argv[1])
 time.sleep(0.2)
 sys.stdout.flush()

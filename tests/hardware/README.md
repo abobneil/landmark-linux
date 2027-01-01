@@ -29,7 +29,6 @@ What you can do:
 
 - `press Down`. Keys have their usual names: `Enter`, `Escape`, `Tab`, `Home`, `Page Up`, `F1`, `a`. Join keys that are held together with a plus sign: `press Insert+Tab`, `press Caps Lock+Tab`, `press Ctrl+Alt+F2`.
 - `type "some words"`.
-- `type secret "1234"`. The same, for a password or PIN.
 
 What you can expect:
 
@@ -79,7 +78,7 @@ The right words differ from the reference by 1 to 3 decibels in the worst tenth 
 - Silence, a tone, other words, clipping and a sound that nothing in the trace explains all fail.
 - A wrong speed fails from about 5%, and from about 3% in long texts.
 - A dropout of 8 milliseconds or more inside a loud part is found about 7 times out of 10. Shorter ones, and ones next to a natural pause, are often missed.
-- Speech that is interrupted has to be silent in the recording 150 milliseconds after the key press. The rig presses the key while the old words are loud, so that the silence proves something.
+- When a key only stops the speech, the recording has to be silent 150 milliseconds later. The rig presses the key while the old words are loud, so that the silence proves something. When the key also starts new words, old ones that go on quietly underneath may be missed.
 
 The rig asks the laptop for the time all through a test and trusts the fastest answers, so it can place each event of the trace in the recording to within a few milliseconds.
 
@@ -96,8 +95,7 @@ The rig asks the laptop for the time all through a test and trusts the fastest a
 
 - `python3 -m unittest discover -s selftest` checks the parts that need no laptop.
 - `./run --prove` puts a small stand-in for the shell on the laptop, lets it make one mistake after another, and checks that the rig gives the right reason for each. If the real shell is installed, it steps aside and is put back.
-- `./run --stand-in` runs the normal tests against the stand-in.
-- `./run --remove-stand-in` cleans up if a run was broken off. Runs normally do that themselves.
+- `./run --remove-stand-in` cleans up if a run was broken off. Runs normally do that themselves. After Ctrl+C, wait half a minute: the KVM's computer notices at the end of the test it is in.
 
 ## What it does not prove
 

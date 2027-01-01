@@ -129,6 +129,51 @@ class Words(unittest.TestCase):
         self.assertIn("failed", self.judge(["A"], ["A"], queued=1, failed=2))
         self.assertIn("never finished", self.judge(["A"], ["A"], queued=1, started=2))
 
+    def interrupt(self, **times):
+        group = runner.Group(script.Step(1, "press", "Down"), [script.Step(2, "expect", "A", interrupted=True)])
+        group.utterances = [runner.Utterance(1, "A", times)]
+        return " / ".join(text for _, text in runner.word_problems(group, until=3.0))
+
+    def test_only_the_key_may_interrupt(self):
+        self.assertEqual(self.interrupt(queued=1, started=1.1, cancelled=3.01), "")
+        self.assertIn("before the key", self.interrupt(queued=1, started=1.1, cancelled=2.5))
+        self.assertIn("never started", self.interrupt(queued=1, cancelled=3.01))
+        self.assertIn("not interrupted", self.interrupt(queued=1, started=1.1, finished=2))
+
+
+class Startup(unittest.TestCase):
+    """The startup sound in front of the words, judged from a made-up recording."""
+
+    def judge(self, peak=9000, length=0.27, extra=0.0):
+        reference = babble(1)
+        rate = runner.capture.RATE
+        beep = [peak * math.sin(2 * math.pi * 440 * i / rate) for i in range(int(rate * length))]
+        silence = [0.0] * (rate // 2)
+        more = sound.resample(babble(2, seconds=extra), RATE, rate) if extra else []
+        before = silence + beep + silence + more + silence
+        speech = sound.resample(babble(1, take=2), RATE, rate)
+        samples = before + speech + silence
+        data = runner.array.array("h", [int(s) for s in samples for _ in (0, 1)]).tobytes()
+        steps = [script.Step(1, "restart shell"), script.Step(2, "sound", limit=3.0), script.Step(3, "expect", "A", 9.0)]
+        group = runner.Group(steps[0], steps[1:])
+        begun = len(before) / rate
+        group.utterances = [runner.Utterance(1, "A", {"started": begun, "finished": begun + len(speech) / rate})]
+        recording = mock.Mock(data=data, sample_at=lambda t: int(t * rate), time_of=lambda s: s / rate)
+        made = runner.Runner(mock.Mock(reference=lambda *_: (RATE, runner.array.array("h", reference).tobytes())), None, {})
+        result = runner.Result("x")
+        made._judge_sound(result, [group], recording, lambda _, text: result.failures.append(text), whole=True)
+        return " / ".join(result.failures)
+
+    def test_a_short_sound_passes(self):
+        self.assertEqual(self.judge(), "")
+
+    def test_an_inaudible_sound_fails(self):
+        self.assertIn("too quiet", self.judge(peak=75))
+
+    def test_untraced_words_are_no_startup_sound(self):
+        self.assertIn("nothing in the trace explains", self.judge(extra=1.0))
+        self.assertIn("nothing in the trace explains", self.judge(length=1.5))
+
 
 class KeyToSound(unittest.TestCase):
     bench = delay.BenchDelay(key=0.004, recording=0.010, doubt=0.001)
@@ -149,6 +194,10 @@ class KeyToSound(unittest.TestCase):
     def test_too_few_presses_or_too_close_is_no_pass(self):
         self.assertIn("only 19", self.judge(20, count=19))
         self.assertIn("too close", self.judge(49.5))
+
+    def test_an_impossible_bench_delay_is_a_rig_problem(self):
+        with self.assertRaisesRegex(RigError, "measured wrongly"):
+            self.judge(20, -1)
 
 
 class TraceFile(unittest.TestCase):
@@ -187,8 +236,8 @@ class Scripts(unittest.TestCase):
 
     def test_limits(self):
         steps = script.parse('Test: x\nrestart Headland\nexpect "A" within 250 milliseconds\n'
-                             'expect interrupted "B" within 2 seconds').steps
-        self.assertEqual([s.limit for s in steps], [None, 0.25, 2.0])
+                             'expect interrupted "B" within 2 seconds\npress Down').steps
+        self.assertEqual([s.limit for s in steps], [None, 0.25, 2.0, None])
 
 
 class FakePort:
@@ -235,8 +284,14 @@ class Keys(unittest.TestCase):
                          [(0, 0, 0x49, 0), (1, 0, 0x49, 0), (1, 0, 0x49, 0x52), (0,) * 4])
 
     def test_names_in_the_trace(self):
-        self.assertEqual(keyboard.traced_name("Insert+Ctrl+Up"), "insert+control+up")
-        self.assertEqual(keyboard.traced_name("Caps Lock+Tab"), "capslock+tab")
+        self.assertEqual(keyboard.traced_names("Insert+Ctrl+Up"), ["insert", "insert+control", "insert+control+up"])
+        self.assertEqual(keyboard.traced_names("Caps Lock+Tab"), ["capslock", "capslock+tab"])
+
+    def test_closing_a_keyboard_that_is_gone(self):
+        board = self.board(noise=b"")
+        board.port = mock.Mock(write=mock.Mock(side_effect=OSError))
+        board.close()
+        board.port.close.assert_called_once()
 
 
 class Whole(unittest.TestCase):
