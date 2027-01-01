@@ -104,8 +104,11 @@ impl<'a> Rig<'a> {
         let (send, returns) = channel();
         let speaker = Speaker::start(
             || FakeVoice,
-            sound.clone(),
-            Vec::new(),
+            {
+                let sound = sound.clone();
+                move || sound
+            },
+            Vec::new,
             Trace::to_file(&trace).unwrap(),
             move |generation| {
                 let _ = send.send(Event::SoundReturned(generation));

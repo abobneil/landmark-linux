@@ -43,7 +43,7 @@ pub enum NoSound {
 }
 
 /// Plays samples. Implement this to replace the sound device.
-pub trait Sound: Send {
+pub trait Sound {
     /// Plays the samples after those already given. Opens the device first if
     /// it is closed. Waits while the device has enough to play.
     fn write(&mut self, samples: &[i16]) -> Result<(), NoSound>;

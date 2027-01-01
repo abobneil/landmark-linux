@@ -71,14 +71,15 @@ struct Shared {
 }
 
 impl Speaker {
-    /// Starts the thread. The voice loads while the first sound plays.
+    /// Starts the thread. It opens the sound device, makes the first sound and
+    /// plays it, while the voice loads on a thread of its own.
     ///
     /// `on_return` is called each time a device that was lost plays again. Pass
     /// its number to `returned`, or nothing more will be heard.
-    pub fn start<V: Voice + 'static>(
+    pub fn start<V: Voice + 'static, S: Sound>(
         load_voice: impl FnOnce() -> V + Send + 'static,
-        sound: impl Sound + 'static,
-        first_sound: Vec<i16>,
+        open_sound: impl FnOnce() -> S + Send + 'static,
+        first_sound: impl FnOnce() -> Vec<i16> + Send + 'static,
         trace: Trace,
         on_return: impl FnMut(u64) + Send + 'static,
     ) -> Self {
@@ -91,15 +92,19 @@ impl Speaker {
             device: Arc::new(Report::new()),
         });
         let (jobs, inbox) = channel();
-        let mut player = Player {
-            output: Output::new(sound, shared.device.clone(), on_return),
-            shared: shared.clone(),
-            inbox,
-            queue: VecDeque::new(),
-        };
+        let for_player = shared.clone();
         thread::Builder::new()
             .name("speech".into())
-            .spawn(move || player.run(thread::spawn(load_voice), &first_sound))
+            .spawn(move || {
+                let loading = thread::spawn(load_voice);
+                let mut player = Player {
+                    output: Output::new(open_sound(), for_player.device.clone(), on_return),
+                    shared: for_player,
+                    inbox,
+                    queue: VecDeque::new(),
+                };
+                player.run(loading, &first_sound());
+            })
             .expect("no thread for speech");
         Self {
             jobs,
@@ -151,7 +156,7 @@ impl Speaker {
         while self.shared.done_up_to.load(Ordering::Acquire) < self.last_id
             && Instant::now() < deadline
         {
-            thread::sleep(Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -356,8 +361,11 @@ mod tests {
             let count = returns.clone();
             let speaker = Speaker::start(
                 load,
-                sound.clone(),
-                Vec::new(),
+                {
+                    let sound = sound.clone();
+                    move || sound
+                },
+                Vec::new,
                 Trace::to_file(&trace).unwrap(),
                 move |_| {
                     count.fetch_add(1, Ordering::SeqCst);

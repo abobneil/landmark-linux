@@ -21,3 +21,7 @@ undocumented_unsafe_blocks = "warn"
 [profile.release]
 # A panic anywhere must end the process, so that systemd brings speech back.
 panic = "abort"
+# Small, and faster to start. A crash still says in which line it happened.
+lto = true
+codegen-units = 1
+strip = true

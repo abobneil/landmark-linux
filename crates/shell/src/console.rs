@@ -5,10 +5,10 @@
 //! The kernel also joins all keyboards into one stream and gives it only to
 //! the console in front, so the shell never hears keys meant for another.
 
+use std::ffi::{CStr, c_uint};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsFd, AsRawFd, RawFd};
-use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,6 +20,10 @@ use headland_shell::shell::{Event, Machine};
 const KDSKBMODE: libc::c_ulong = 0x4B45;
 const K_MEDIUMRAW: libc::c_ulong = 2;
 const VT_ACTIVATE: libc::c_ulong = 0x5606;
+const KDFONTOP: libc::c_ulong = 0x4B72;
+const KD_FONT_OP_SET_DEFAULT: c_uint = 2;
+const KD_FONT_OP_SET_TALL: c_uint = 4;
+const KD_FONT_OP_GET_TALL: c_uint = 5;
 
 /// The kernel writes the name of the console in front here, such as "tty1".
 const FRONT: &str = "/sys/class/tty/tty0/active";
@@ -234,9 +238,13 @@ impl Screen {
 /// With more rows than this, the letters are too small.
 const MOST_ROWS: usize = 24;
 
+/// Enlarging the letters can fail while the display driver loads.
+const FONT_TRIES: u32 = 20;
+
 fn draw(inbox: &Receiver<Picture>) {
     let mut picture: Option<Picture> = None;
     let mut size = (0, 0);
+    let mut failures = 0;
     loop {
         // Waking up twice a second finds a screen that has changed its size:
         // the display driver may load after the shell has started.
@@ -250,13 +258,26 @@ fn draw(inbox: &Receiver<Picture>) {
         };
         let now = screen_size();
         let resized = now != size;
+        size = now;
         if resized && now.1 > MOST_ROWS {
-            enlarge_letters();
+            match enlarge_letters(now.1.div_ceil(MOST_ROWS)) {
+                Ok(()) => size = screen_size(),
+                Err(error) => {
+                    failures += 1;
+                    if failures == 1 {
+                        eprintln!("cannot enlarge the letters: {error}");
+                    }
+                    if failures < FONT_TRIES {
+                        // No screen has this size, so the next round tries again.
+                        size = (0, 0);
+                    }
+                }
+            }
         }
-        size = if resized { screen_size() } else { now };
         if let Some(picture) = &picture
             && (new || resized)
         {
+            let size = screen_size();
             let rows = picture.rows(size.0, size.1);
             let _ = io::stdout().write_all(paint(&rows).as_bytes());
             let _ = io::stdout().flush();
@@ -280,17 +301,68 @@ fn screen_size() -> (usize, usize) {
     (size.ws_col.into(), size.ws_row.into())
 }
 
-/// Loads the largest console font, doubled: 32 by 64 dots a letter.
-fn enlarge_letters() {
-    let result = Command::new("setfont")
-        .args(["--double", "Uni2-TerminusBold32x16"])
-        .stdout(Stdio::null())
-        .status();
-    match result {
-        Ok(status) if status.success() => {}
-        Ok(status) => eprintln!("setfont failed: {status}"),
-        Err(error) => eprintln!("setfont did not run: {error}"),
+/// The kernel's `struct console_font_op`.
+#[repr(C)]
+struct Letters {
+    operation: c_uint,
+    flags: c_uint,
+    width: c_uint,
+    height: c_uint,
+    count: c_uint,
+    data: *mut u8,
+}
+
+/// Asks the kernel for its largest letters, 16 by 32 dots, and makes each dot
+/// of them `times` as wide and high. Without those it takes the letters in use.
+fn enlarge_letters(times: usize) -> io::Result<()> {
+    const LARGEST: &CStr = c"TER16x32";
+    let letters = |operation, width, height, count, data| {
+        let mut letters = Letters {
+            operation,
+            flags: 0,
+            width,
+            height,
+            count,
+            data,
+        };
+        // SAFETY: `data` is the name of a font, or has room for `count`
+        // letters of this size, which is what the operation goes by.
+        check(unsafe { libc::ioctl(libc::STDOUT_FILENO, KDFONTOP, &mut letters) })?;
+        io::Result::Ok(letters)
+    };
+    let name = LARGEST.as_ptr() as *mut u8;
+    let _ = letters(KD_FONT_OP_SET_DEFAULT, 0, 0, 0, name);
+
+    // The largest that the kernel knows: 512 letters of 64 by 128 dots.
+    let mut dots = vec![0; 512 * 64 / 8 * 128];
+    let now = letters(KD_FONT_OP_GET_TALL, 64, 128, 512, dots.as_mut_ptr())?;
+    let (width, height) = (now.width as usize, now.height as usize);
+    let times = times.min(64 / width).min(128 / height);
+    let mut large = enlarge(&dots, width, height * now.count as usize, times);
+    letters(
+        KD_FONT_OP_SET_TALL,
+        (width * times) as c_uint,
+        (height * times) as c_uint,
+        now.count,
+        large.as_mut_ptr(),
+    )?;
+    Ok(())
+}
+
+/// Each row of dots is a number of whole bytes, and the top bit is on the left.
+fn enlarge(dots: &[u8], width: usize, rows: usize, times: usize) -> Vec<u8> {
+    let (from, to) = (width.div_ceil(8), (width * times).div_ceil(8));
+    let mut large = vec![0; to * rows * times];
+    for (row, out) in large.chunks_mut(to).enumerate() {
+        let line = &dots[row / times * from..];
+        for x in 0..width * times {
+            let old = x / times;
+            if line[old / 8] & (0x80 >> (old % 8)) != 0 {
+                out[x / 8] |= 0x80 >> (x % 8);
+            }
+        }
     }
+    large
 }
 
 /// Turns rows into console text.
@@ -329,6 +401,15 @@ mod tests {
             style: Style::Caption,
         };
         assert!(paint(&[row]).ends_with("\x1b[0;33;40m\x1b[Ka full row"));
+    }
+
+    #[test]
+    fn enlarges_letters() {
+        // Two rows of a letter ten dots wide.
+        let dots = [0b1000_0001, 0b0100_0000, 0b0000_0010, 0b1000_0000];
+        let row = [0b1100_0000, 0b0000_0011, 0b0011_0000];
+        let next = [0b0000_0000, 0b0000_1100, 0b1100_0000];
+        assert_eq!(enlarge(&dots, 10, 2, 2), [row, row, next, next].concat());
     }
 
     #[test]

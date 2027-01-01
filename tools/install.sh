@@ -10,8 +10,6 @@
 # Settings, from the environment or from the ignored file local.env:
 #   HEADLAND_TARGET        where to install
 #   HEADLAND_SSH           how to reach it, if not plain "ssh"
-#   HEADLAND_CARGO         how to build, if not plain "cargo", for example
-#                          "tools/debian-13.sh cargo"
 # These are written to /etc/headland/shell.env on the computer, if set:
 #   HEADLAND_AUDIO_DEVICE  ALSA device, such as plughw:0,3
 #   HEADLAND_SPEECH_TRACE  record everything spoken and typed in this file
@@ -23,7 +21,6 @@ if [ -f local.env ]; then
 fi
 : "${HEADLAND_TARGET:?set HEADLAND_TARGET to user@computer}"
 read -ra ssh <<< "${HEADLAND_SSH:-ssh}"
-read -ra cargo <<< "${HEADLAND_CARGO:-cargo}"
 
 if [ "${1:-}" = --remove ]; then
     "${ssh[@]}" "$HEADLAND_TARGET" sudo sh << 'REMOTE'
@@ -38,28 +35,11 @@ REMOTE
     exit
 fi
 
-# One folder for both ways of building. Otherwise an old program could be lying
-# where this script looks, while the new one went somewhere else.
-export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
-case $CARGO_TARGET_DIR in
-    /*) ;;
-    *) CARGO_TARGET_DIR=$PWD/$CARGO_TARGET_DIR ;;
-esac
-program=$CARGO_TARGET_DIR/release/headland-shell
-rm -f "$program"
-"${cargo[@]}" build --release --locked
+tools/debian-13.sh cargo build --release --locked
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 cp -r system/. "$staging"
-install "$program" "$staging/usr/lib/headland/"
-
-# A program built on a newer system than Debian 13 would not start there.
-needs=$(grep -ao 'GLIBC_2\.[0-9]*' "$staging/usr/lib/headland/headland-shell" | sort -Vu | tail -1)
-if [ "$(printf '%s\n' "$needs" GLIBC_2.41 | sort -V | tail -1)" != GLIBC_2.41 ]; then
-    echo "The program needs $needs, and Debian 13 has 2.41. Build it with tools/debian-13.sh." >&2
-    exit 1
-fi
-
+install "${CARGO_TARGET_DIR:-target}/release/headland-shell" "$staging/usr/lib/headland/"
 mkdir -p "$staging/etc/headland"
 for name in HEADLAND_AUDIO_DEVICE HEADLAND_SPEECH_TRACE HEADLAND_SHUT_DOWN; do
     if [ -n "${!name:-}" ]; then
@@ -95,13 +75,6 @@ if getent passwd headland > /dev/null && ! own_account; then
     exit 1
 fi
 
-for package in libespeak-ng1 espeak-ng-data libasound2t64 kbd console-setup-linux; do
-    # "dpkg -s" would also accept a package that was removed but left settings.
-    if [ "$(dpkg-query -Wf '${db:Status-Status}' $package 2> /dev/null)" != installed ]; then
-        apt-get update -q
-        DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends $package
-    fi
-done < /dev/null
 # The shell's own folders get these rights even if they were there before.
 install -d -o root -g root -m 755 /usr/lib/headland /etc/headland
 cp -r --remove-destination "$files/." /
@@ -118,7 +91,9 @@ give_up() {
     echo "$1 It is installed but switched off, and the first console is a login." >&2
     exit 1
 }
-timeout 20 runuser -u headland -- /usr/lib/headland/headland-shell --check ||
+# This starts everything but the console and the sound card.
+timeout 20 runuser -u headland -- \
+    env HEADLAND_AUDIO_DEVICE=null /usr/lib/headland/headland-shell --check ||
     give_up "The shell cannot run on this computer."
 systemctl mask --now getty@tty1.service
 systemctl enable headland-shell.service

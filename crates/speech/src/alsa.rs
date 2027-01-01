@@ -1,16 +1,36 @@
-//! The sound device, through ALSA.
+//! The sound device, through ALSA's own library.
+//!
+//! The few functions needed are called directly. The library is part of the
+//! program and reads no settings from the computer: `DEVICES` has all it needs.
 
-use alsa::ctl::{ElemId, ElemIface};
-use alsa::hctl::HCtl;
-use alsa::pcm::{Access, Format, HwParams, PCM};
-use alsa::{Direction, Output, ValueOr};
+use std::ffi::{CStr, CString, c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use std::ptr::null_mut;
 
 use crate::{NoSound, SAMPLE_RATE, Sound};
 
+/// The devices that can be asked for by name. "plug" converts to what the sound
+/// card can play. "null" swallows everything, for tests without a sound card.
+const DEVICES: &CStr = c"
+pcm.plughw {
+    @args [ CARD DEV ]
+    @args.CARD { type string default 0 }
+    @args.DEV { type integer default 0 }
+    type plug
+    slave.pcm { type hw card $CARD device $DEV }
+}
+pcm.default { type plug slave.pcm { type hw card 0 device 0 } }
+pcm.null { type null }
+ctl.hw {
+    @args [ CARD ]
+    @args.CARD { type string default 0 }
+    type hw
+    card $CARD
+}
+";
+
 /// How much sound waits in the device. This is the smallest part of the delay
 /// between a key and its words that we choose ourselves.
-const BUFFER_MICROSECONDS: u32 = 20_000;
-const PERIOD_MICROSECONDS: u32 = 5_000;
+const BUFFER_MICROSECONDS: c_uint = 20_000;
 
 /// An HDMI screen swallows the first moment of sound after it was silent. It
 /// gets silence to swallow, so that no word is lost.
@@ -19,14 +39,74 @@ const LEAD_IN_MILLISECONDS: u32 = 150;
 /// How many writes go by between two looks at the screen: about 100 ms.
 const WRITES_BETWEEN_LOOKS: u32 = 20;
 
+// From alsa/asoundlib.h, version 1.2.14. The pointers are to types that only
+// the library knows.
+const PLAYBACK: c_int = 0;
+const FORMAT_S16_LE: c_int = 2;
+const ACCESS_RW_INTERLEAVED: c_int = 3;
+const INTERFACE_PCM: c_int = 3;
+
+#[link(name = "asound", kind = "static")]
+unsafe extern "C" {
+    fn snd_strerror(error: c_int) -> *const c_char;
+    fn snd_lib_error_set_handler(handler: unsafe extern "C" fn()) -> c_int;
+
+    fn snd_config_top(config: *mut *mut c_void) -> c_int;
+    fn snd_config_load(config: *mut c_void, input: *mut c_void) -> c_int;
+    fn snd_input_buffer_open(input: *mut *mut c_void, text: *const c_char, size: isize) -> c_int;
+    fn snd_input_close(input: *mut c_void) -> c_int;
+
+    fn snd_pcm_open_lconf(
+        pcm: *mut *mut c_void,
+        name: *const c_char,
+        stream: c_int,
+        mode: c_int,
+        config: *mut c_void,
+    ) -> c_int;
+    fn snd_pcm_set_params(
+        pcm: *mut c_void,
+        format: c_int,
+        access: c_int,
+        channels: c_uint,
+        rate: c_uint,
+        soft_resample: c_int,
+        latency: c_uint,
+    ) -> c_int;
+    fn snd_pcm_writei(pcm: *mut c_void, samples: *const c_void, count: c_ulong) -> c_long;
+    fn snd_pcm_delay(pcm: *mut c_void, samples: *mut c_long) -> c_int;
+    fn snd_pcm_close(pcm: *mut c_void) -> c_int;
+
+    fn snd_pcm_info_malloc(info: *mut *mut c_void) -> c_int;
+    fn snd_pcm_info_free(info: *mut c_void);
+    fn snd_pcm_info(pcm: *mut c_void, info: *mut c_void) -> c_int;
+    fn snd_pcm_info_get_card(info: *const c_void) -> c_int;
+    fn snd_pcm_info_get_device(info: *const c_void) -> c_uint;
+
+    fn snd_ctl_open_lconf(
+        control: *mut *mut c_void,
+        name: *const c_char,
+        mode: c_int,
+        config: *mut c_void,
+    ) -> c_int;
+    fn snd_ctl_close(control: *mut c_void) -> c_int;
+    fn snd_ctl_elem_info(control: *mut c_void, info: *mut c_void) -> c_int;
+    fn snd_ctl_elem_info_malloc(info: *mut *mut c_void) -> c_int;
+    fn snd_ctl_elem_info_free(info: *mut c_void);
+    fn snd_ctl_elem_info_set_interface(info: *mut c_void, interface: c_int);
+    fn snd_ctl_elem_info_set_device(info: *mut c_void, device: c_uint);
+    fn snd_ctl_elem_info_set_name(info: *mut c_void, name: *const c_char);
+    fn snd_ctl_elem_info_get_count(info: *const c_void) -> c_uint;
+}
+
 pub struct AlsaSound {
-    name: String,
+    name: CString,
+    config: Config,
     open: Option<Open>,
     last_problem: String,
 }
 
 struct Open {
-    device: PCM,
+    device: Device,
     screen: Option<Screen>,
     writes: u32,
 }
@@ -37,86 +117,226 @@ struct Problem {
     text: String,
 }
 
-impl From<alsa::Error> for Problem {
-    fn from(error: alsa::Error) -> Self {
-        let kind = match error.errno() {
-            libc::ENOENT | libc::ENODEV | libc::ENXIO => NoSound::Absent,
-            // Not to be repaired with snd_pcm_prepare: "plughw" holds sound in
-            // its rate converter, and that would throw it away unheard.
-            libc::EPIPE => NoSound::RanDry,
-            _ => NoSound::Broken,
+/// Turns the library's answer into a result. Negative numbers are errors.
+fn check(answer: c_int) -> Result<c_int, Problem> {
+    if answer >= 0 {
+        return Ok(answer);
+    }
+    let kind = match -answer {
+        libc::ENOENT | libc::ENODEV | libc::ENXIO => NoSound::Absent,
+        // Not to be repaired with snd_pcm_prepare: "plughw" holds sound in
+        // its rate converter, and that would throw it away unheard.
+        libc::EPIPE => NoSound::RanDry,
+        _ => NoSound::Broken,
+    };
+    // SAFETY: the library returns a text that is never freed.
+    let text = unsafe { CStr::from_ptr(snd_strerror(answer)) };
+    Err(Problem {
+        kind,
+        text: text.to_string_lossy().into(),
+    })
+}
+
+/// What the library knows from `DEVICES`. Lives as long as the program.
+struct Config(*mut c_void);
+
+impl Config {
+    fn load() -> Self {
+        /// The library would print two lines for each try while the sound card
+        /// is missing. Errors still come back as results.
+        unsafe extern "C" fn quiet() {}
+
+        let (mut config, mut input) = (null_mut(), null_mut());
+        let text = DEVICES.to_bytes();
+        // SAFETY: the pointers are to variables that outlive the calls, and the
+        // text has the length given. `quiet` is called with arguments, which a
+        // C function may leave alone on this processor.
+        let loaded = unsafe {
+            snd_lib_error_set_handler(quiet);
+            check(snd_config_top(&mut config))
+                .and_then(|_| {
+                    check(snd_input_buffer_open(
+                        &mut input,
+                        text.as_ptr().cast(),
+                        text.len() as isize,
+                    ))
+                })
+                .and_then(|_| check(snd_config_load(config, input)))
+                .and_then(|_| check(snd_input_close(input)))
         };
-        Self {
-            kind,
-            text: error.to_string(),
+        if let Err(problem) = loaded {
+            panic!("the list of sound devices is wrong: {}", problem.text);
+        }
+        Self(config)
+    }
+}
+
+/// An open device that plays. Closed when dropped.
+struct Device(*mut c_void);
+
+impl Device {
+    fn open(name: &CStr, config: &Config) -> Result<Self, Problem> {
+        let mut pcm = null_mut();
+        // SAFETY: the pointers are valid for the length of the call.
+        check(unsafe { snd_pcm_open_lconf(&mut pcm, name.as_ptr(), PLAYBACK, 0, config.0) })?;
+        Ok(Self(pcm))
+    }
+
+    /// The device starts to play once its buffer is full.
+    fn prepare(&self) -> Result<(), Problem> {
+        // SAFETY: the device is open.
+        check(unsafe {
+            snd_pcm_set_params(
+                self.0,
+                FORMAT_S16_LE,
+                ACCESS_RW_INTERLEAVED,
+                1,
+                SAMPLE_RATE,
+                1,
+                BUFFER_MICROSECONDS,
+            )
+        })?;
+        Ok(())
+    }
+
+    fn write(&self, mut samples: &[i16]) -> Result<(), Problem> {
+        while !samples.is_empty() {
+            let count = samples.len() as c_ulong;
+            // SAFETY: the device is open, and `samples` holds that many.
+            let taken = unsafe { snd_pcm_writei(self.0, samples.as_ptr().cast(), count) };
+            samples = &samples[check(taken as c_int)? as usize..];
+        }
+        Ok(())
+    }
+
+    fn waiting(&self) -> Result<usize, Problem> {
+        let mut samples = 0;
+        // SAFETY: the device is open, and `samples` outlives the call.
+        check(unsafe { snd_pcm_delay(self.0, &mut samples) })?;
+        Ok(samples.max(0) as usize)
+    }
+
+    /// The numbers of the card and of the device on it.
+    fn number(&self) -> Result<(c_int, c_uint), Problem> {
+        let mut info = null_mut();
+        // SAFETY: `info` is only used between its making and its freeing.
+        unsafe {
+            check(snd_pcm_info_malloc(&mut info))?;
+            let number = check(snd_pcm_info(self.0, info))
+                .map(|_| (snd_pcm_info_get_card(info), snd_pcm_info_get_device(info)));
+            snd_pcm_info_free(info);
+            number
+        }
+    }
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        // SAFETY: the device is open and is not used again.
+        unsafe { snd_pcm_close(self.0) };
+    }
+}
+
+/// The screen behind an HDMI device. HDMI takes sound whether or not anyone
+/// can hear it: at startup the screen may be switched on seconds after the
+/// sound card is there, and it can go off at any time. The control "ELD" holds
+/// what the screen says about its speakers, and is empty while it is off.
+struct Screen {
+    control: *mut c_void,
+    eld: *mut c_void,
+}
+
+impl Screen {
+    /// Devices that are not HDMI have no such control.
+    fn of(device: &Device, config: &Config) -> Result<Option<Self>, Problem> {
+        let (card, number) = device.number()?;
+        if card < 0 {
+            return Ok(None);
+        }
+        let name = CString::new(format!("hw:{card}")).expect("there is no zero in it");
+        let mut screen = Self {
+            control: null_mut(),
+            eld: null_mut(),
+        };
+        // SAFETY: the pointers are valid for the length of the calls. What was
+        // opened and made is given back when `screen` is dropped.
+        unsafe {
+            check(snd_ctl_open_lconf(
+                &mut screen.control,
+                name.as_ptr(),
+                0,
+                config.0,
+            ))?;
+            check(snd_ctl_elem_info_malloc(&mut screen.eld))?;
+            snd_ctl_elem_info_set_interface(screen.eld, INTERFACE_PCM);
+            snd_ctl_elem_info_set_device(screen.eld, number);
+            snd_ctl_elem_info_set_name(screen.eld, c"ELD".as_ptr());
+            let found = snd_ctl_elem_info(screen.control, screen.eld);
+            Ok((found >= 0).then_some(screen))
+        }
+    }
+
+    fn must_be_on(&self) -> Result<(), Problem> {
+        // SAFETY: both were made by `of` and are still there.
+        let size = unsafe {
+            check(snd_ctl_elem_info(self.control, self.eld))?;
+            snd_ctl_elem_info_get_count(self.eld)
+        };
+        if size > 0 {
+            return Ok(());
+        }
+        Err(Problem {
+            kind: NoSound::Absent,
+            text: "the screen that plays its sound is off".into(),
+        })
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        // SAFETY: what is not null was made by `of` and is not used again.
+        unsafe {
+            if !self.eld.is_null() {
+                snd_ctl_elem_info_free(self.eld);
+            }
+            if !self.control.is_null() {
+                snd_ctl_close(self.control);
+            }
         }
     }
 }
 
 impl AlsaSound {
-    /// `name` is an ALSA device, such as "default" or "plughw:0,3". It need
-    /// not exist yet: at startup the shell is ready before the sound card is.
+    /// `name` is a device in `DEVICES`, such as "plughw:0,3". The sound card
+    /// need not be there yet: at startup the shell is ready before it is.
     pub fn new(name: &str) -> Self {
         Self {
-            name: name.into(),
+            name: CString::new(name).unwrap_or_default(),
+            config: Config::load(),
             open: None,
             last_problem: String::new(),
         }
     }
 
     fn open(&self) -> Result<Open, Problem> {
-        let device = self.find()?;
-        let screen = Screen::of(&device)?;
+        let device = Device::open(&self.name, &self.config)?;
+        let screen = Screen::of(&device, &self.config)?;
         if let Some(screen) = &screen {
             screen.must_be_on()?;
         }
-        self.prepare(&device)?;
+        device.prepare()?;
+        eprintln!("sound device {} open", self.name.to_string_lossy());
         if screen.is_some() {
-            let silence = vec![0; (SAMPLE_RATE * LEAD_IN_MILLISECONDS / 1000) as usize];
-            Self::write_all(&device, &silence)?;
+            device.write(&vec![
+                0;
+                (SAMPLE_RATE * LEAD_IN_MILLISECONDS / 1000) as usize
+            ])?;
         }
         Ok(Open {
             device,
             screen,
             writes: 0,
         })
-    }
-
-    fn find(&self) -> alsa::Result<PCM> {
-        // While the sound card is missing the library would print two lines for
-        // every try. Errors still come back as results.
-        let _quiet = Output::local_error_handler()?;
-        PCM::new(&self.name, Direction::Playback, false)
-    }
-
-    fn prepare(&self, device: &PCM) -> alsa::Result<()> {
-        let wanted = HwParams::any(device)?;
-        wanted.set_access(Access::RWInterleaved)?;
-        wanted.set_format(Format::s16())?;
-        wanted.set_channels(1)?;
-        wanted.set_rate(SAMPLE_RATE, ValueOr::Nearest)?;
-        wanted.set_period_time_near(PERIOD_MICROSECONDS, ValueOr::Nearest)?;
-        wanted.set_buffer_time_near(BUFFER_MICROSECONDS, ValueOr::Nearest)?;
-        device.hw_params(&wanted)?;
-        let start = device.sw_params_current()?;
-        start.set_start_threshold(wanted.get_buffer_size()? / 2)?;
-        device.sw_params(&start)?;
-        eprintln!(
-            "sound device {} open: {} samples a second, buffer {}, period {}",
-            self.name,
-            wanted.get_rate()?,
-            wanted.get_buffer_size()?,
-            wanted.get_period_size()?
-        );
-        Ok(())
-    }
-
-    fn write_all(device: &PCM, mut samples: &[i16]) -> Result<(), Problem> {
-        let output = device.io_i16()?;
-        while !samples.is_empty() {
-            samples = &samples[output.writei(samples)?..];
-        }
-        Ok(())
     }
 
     fn try_write(&mut self, samples: &[i16]) -> Result<(), Problem> {
@@ -130,53 +350,17 @@ impl AlsaSound {
         {
             screen.must_be_on()?;
         }
-        Self::write_all(&open.device, samples)
+        open.device.write(samples)
     }
 
     /// Reports a problem once, not a hundred times a second.
     fn report(&mut self, problem: Problem) -> NoSound {
         if problem.text != self.last_problem {
-            eprintln!("sound device {}: {}", self.name, problem.text);
+            let name = self.name.to_string_lossy();
+            eprintln!("sound device {name}: {}", problem.text);
             self.last_problem = problem.text;
         }
         problem.kind
-    }
-}
-
-/// The screen behind an HDMI device. HDMI takes sound whether or not anyone
-/// can hear it: at startup the screen may be switched on seconds after the
-/// sound card is there, and it can go off at any time. The control "ELD" holds
-/// what the screen says about its speakers, and is empty while it is off.
-struct Screen {
-    controls: HCtl,
-    id: ElemId,
-}
-
-impl Screen {
-    /// Devices that are not HDMI have no such control.
-    fn of(device: &PCM) -> alsa::Result<Option<Self>> {
-        let info = device.info()?;
-        let controls = HCtl::new(&format!("hw:{}", info.get_card()), false)?;
-        controls.load()?;
-        let mut id = ElemId::new(ElemIface::PCM);
-        id.set_device(info.get_device());
-        id.set_name(c"ELD");
-        let found = controls.find_elem(&id).is_some();
-        Ok(found.then_some(Self { controls, id }))
-    }
-
-    fn must_be_on(&self) -> Result<(), Problem> {
-        let size = match self.controls.find_elem(&self.id) {
-            Some(control) => control.info()?.get_count(),
-            None => 0,
-        };
-        if size > 0 {
-            return Ok(());
-        }
-        Err(Problem {
-            kind: NoSound::Absent,
-            text: "the screen that plays its sound is off".into(),
-        })
     }
 }
 
@@ -190,13 +374,30 @@ impl Sound for AlsaSound {
 
     fn waiting(&mut self) -> Result<usize, NoSound> {
         let open = self.open.as_ref().ok_or(NoSound::Absent)?;
-        match open.device.delay() {
-            Ok(samples) => Ok(samples.max(0) as usize),
-            Err(error) => Err(self.report(error.into())),
-        }
+        open.device
+            .waiting()
+            .map_err(|problem| self.report(problem))
     }
 
     fn close(&mut self) {
         self.open = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_its_devices() {
+        let mut sound = AlsaSound::new("null");
+        sound.write(&[0; 2000]).unwrap();
+        assert!(sound.waiting().is_ok());
+        // No computer has this many sound cards. Any other error would mean
+        // that the library did not understand the name.
+        assert_eq!(
+            AlsaSound::new("plughw:31,7").write(&[0]),
+            Err(NoSound::Absent)
+        );
     }
 }

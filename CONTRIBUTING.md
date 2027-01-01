@@ -49,10 +49,11 @@ Changes to the documents in this repository are welcome as pull requests.
 
 ## Building and testing the shell
 
-The shell is written in Rust and runs on Debian 13. On Debian 13 you need `gcc`, `pkgconf`, `libasound2-dev` and `libespeak-ng-dev`, and Rust from [rustup](https://rustup.rs). On another system with `apt` and `bubblewrap`, put `tools/debian-13.sh` in front of each `cargo` command, and it will fetch what is missing into `~/.cache/headland-build`.
+The shell is written in Rust and is one file that needs nothing else on the computer: the voice and the sound library are inside it. You need Rust from [rustup](https://rustup.rs) and a 64-bit PC with Debian 13 or a newer system that has `apt`. Put `tools/debian-13.sh` in front of each `cargo` command. The first time, it fetches the compiler and the sources of those two from Debian into `~/.cache/headland-build`, which takes about half a minute and 370 MB.
 
-- `cargo test` runs all tests. They need no sound hardware. The tests in `crates/shell/tests/spoken_words.rs` press keys and check the exact words that the shell hands to the voice. A change to what a person hears belongs in those tests. They run with a voice and a sound device that are not real, so they cannot show that a loudspeaker played the words; only a test on a real computer can.
-- `cargo fmt --check` and `cargo clippy --all-targets` must pass too.
+- `tools/check.sh` checks the form of the code, looks for common mistakes, runs all tests and builds the program. All of it must pass.
+- `tools/debian-13.sh cargo test` runs only the tests. They need no sound hardware. The tests in `crates/shell/tests/spoken_words.rs` press keys and check the exact words that the shell hands to the voice. A change to what a person hears belongs in those tests. They run with a voice and a sound device that are not real, so they cannot show that a loudspeaker played the words; only a test on a real computer can.
+- `appcheck.json` has the limits for speed, memory and size: the shell must be ready to speak within 30 milliseconds. Our own automatic check measures them. To look yourself, run `time HEADLAND_AUDIO_DEVICE=null target/release/headland-shell --check`, which starts the shell, speaks its greeting into nothing and ends.
 - `HEADLAND_TARGET=user@computer tools/install.sh` builds the shell and installs it on a Debian 13 computer over SSH. That computer then starts straight into Headland, so use one that is meant for testing. The top of the script lists the settings and how to remove the shell again.
 
 The code has three parts:

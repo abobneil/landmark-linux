@@ -1,13 +1,14 @@
 #!/bin/bash
-# Runs a command in a small Debian 13 tree with the compiler and libraries
-# that Headland needs. For computers that have apt and bubblewrap but run
-# another system or have no compiler. Needs Rust from rustup, and no root.
+# Runs a command with the compiler of Debian 13 and the libraries that Headland
+# carries, both fetched from Debian. Needs apt and Rust, and no root.
 #
 #   tools/debian-13.sh cargo test
 #
-# The tree and the build output go to HEADLAND_BUILD_DIR (~/.cache/headland-build
-# if not set). Delete that folder to start again. It must belong to you and be
-# closed to everyone else: what is built with it runs as a system service.
+# They go to HEADLAND_BUILD_DIR (~/.cache/headland-build if not set). Delete
+# that folder to start again. It must belong to you and be closed to everyone
+# else: what is built with it runs as a system service.
+#
+# They are fetched again after a week, so that fixes from Debian reach Headland.
 set -euo pipefail
 source=$(cd "$(dirname "$0")/.." && pwd)
 build=${HEADLAND_BUILD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/headland-build}
@@ -19,53 +20,71 @@ if [ -L "$build" ] || [ ! -d "$build" ] || [ ! -O "$build" ] || [ "$(stat -c %a 
     exit 1
 fi
 build=$(cd "$build" && pwd -P)
-target=${CARGO_TARGET_DIR:-$build/target}
 tree=$build/debian-13
-packages="bash coreutils gcc pkgconf libc6-dev libasound2-dev libespeak-ng-dev espeak-ng-data"
+made_by="$(cat "$source"/tools/{debian-13,libraries}.sh | sha256sum) $tree"
 
-if [ ! -e "$tree/ready" ]; then
-    rm -rf "$tree"
-    mkdir -p "$tree"/{root,keys,apt/{lists,archives}/partial,apt/etc/{apt.conf,preferences}.d}
-    touch "$tree/apt/status"
+is_fresh() {
+    [ "$(cat "$tree/made-by" 2> /dev/null)" = "$made_by" ] && [ -z "$(find "$tree/made-by" -mtime +7)" ]
+}
+
+make_tree() {
+    new=$tree.new
+    rm -rf "$new"
+    mkdir -p "$new"/{root,bin,lib,keys,sources,apt/{lists,archives}/partial,apt/etc/{apt.conf,preferences}.d}
+    touch "$new/apt/status"
     # Debian's signing keys, from this system or from its own signed archive.
     keys=/usr/share/keyrings/debian-archive-keyring.gpg
     if [ ! -e $keys ]; then
-        (cd "$tree/keys" && apt-get download -q debian-archive-keyring && dpkg-deb -x ./*.deb .)
-        keys=$tree/keys$keys
+        (cd "$new/keys" && apt-get download -q debian-archive-keyring && dpkg-deb -x ./*.deb .)
+        keys=$new/keys$keys
     fi
-    echo "deb [arch=amd64 signed-by=$keys] http://deb.debian.org/debian trixie main" \
-        > "$tree/apt/etc/sources.list"
-    cat > "$tree/apt/apt.conf" << CONF
-Dir::State "$tree/apt"; Dir::State::status "$tree/apt/status";
-Dir::Cache "$tree/apt"; Dir::Etc "$tree/apt/etc"; Dir::Etc::sourceparts "-";
+    # apt checks the signature of the package lists, and with them every file.
+    for suite in "debian trixie" "debian trixie-updates" "debian-security trixie-security"; do
+        echo "deb [arch=amd64 signed-by=$keys] http://deb.debian.org/$suite main"
+        echo "deb-src [signed-by=$keys] http://deb.debian.org/$suite main"
+    done > "$new/apt/etc/sources.list"
+    cat > "$new/apt/apt.conf" << CONF
+Dir::State "$new/apt"; Dir::State::status "$new/apt/status";
+Dir::Cache "$new/apt"; Dir::Etc "$new/apt/etc"; Dir::Etc::sourceparts "-";
 APT::Architecture "amd64"; APT::Architectures "amd64"; APT::Install-Recommends "false";
 CONF
-    export APT_CONFIG=$tree/apt/apt.conf
+    export APT_CONFIG=$new/apt/apt.conf
     apt-get update -q
-    # shellcheck disable=SC2086
-    apt-get install -yq --download-only $packages
-    for package in "$tree"/apt/archives/*.deb; do
-        dpkg-deb --fsys-tarfile "$package" | tar -x --keep-directory-symlink -C "$tree/root"
+    apt-get install -yq --download-only gcc libc6-dev make patch bzip2 espeak-ng-data
+    (cd "$new/sources" && apt-get source -q --download-only alsa-lib espeak-ng sonic)
+    mkdir -p "$new"/root/usr/lib{,64}
+    ln -s usr/lib usr/lib64 "$new/root/"
+    for package in "$new"/apt/archives/*.deb; do
+        dpkg-deb --fsys-tarfile "$package" | tar -x --keep-directory-symlink -C "$new/root"
     done
-    # Links that the packages' install scripts would make, and mount points.
-    ln -sf gcc "$tree/root/usr/bin/cc"
-    ln -sf bash "$tree/root/usr/bin/sh"
-    touch "$tree/root/etc/resolv.conf"
-    mkdir -p "$tree/root/etc/ssl"
-    touch "$tree/ready"
-fi
+    # The compiler and the libraries it needs itself. The commands that start it
+    # are written for the place where the tree will be, so it goes there first.
+    rm -rf "$new/apt" "$tree"
+    mv "$new" "$tree"
+    local root=$tree/root library tool
+    for library in isl mpc mpfr gmp bfd opcodes ctf sframe jansson zstd z bz2; do
+        ln -s "$root"/usr/lib/x86_64-linux-gnu/lib$library[.-]*so* "$tree/lib/"
+    done
+    wrap() {
+        echo "#!/bin/sh"
+        echo "LD_LIBRARY_PATH='$tree/lib' exec '$root/usr/bin/'$2 \"\$@\""
+    } > "$tree/bin/$1"
+    wrap cc "x86_64-linux-gnu-gcc '--sysroot=$root' '-B$root/usr/bin/'"
+    for tool in ar ranlib nm; do
+        wrap $tool x86_64-linux-gnu-$tool
+    done
+    wrap bzip2 bzip2
+    chmod +x "$tree"/bin/*
+    ln -s cc "$tree/bin/gcc"
+    ln -s ../root/usr/bin/{make,patch} "$tree/bin/"
+    PATH=$tree/bin:$PATH bash "$source/tools/libraries.sh" "$tree"
+    echo "$made_by" > "$tree/made-by"
+}
 
-mkdir -p "$build/tmp" "$target" "$HOME/.cargo"
-# In a git worktree the repository itself is somewhere else.
-git=$(cd "$source" && git rev-parse --path-format=absolute --git-common-dir)
-exec bwrap --die-with-parent --unshare-user --unshare-ipc \
-    --ro-bind "$tree/root/usr" /usr --ro-bind "$tree/root/etc" /etc \
-    --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
-    --ro-bind /etc/resolv.conf /etc/resolv.conf --ro-bind /etc/ssl /etc/ssl \
-    --dev /dev --proc /proc --tmpfs /tmp \
-    --ro-bind "$git" "$git" --bind "$source" "$source" --bind "$build" "$build" \
-    --bind "$target" "$target" \
-    --bind "$HOME/.cargo" "$HOME/.cargo" --ro-bind "$HOME/.rustup" "$HOME/.rustup" \
-    --setenv PATH "$HOME/.cargo/bin:/usr/bin" \
-    --setenv CARGO_TARGET_DIR "$target" --setenv TMPDIR "$build/tmp" \
-    --chdir "$PWD" "$@"
+# Commands may share the tree, but nobody may make it while another one uses it.
+exec 9> "$build/lock"
+while flock -s 9 && ! is_fresh; do
+    flock 9
+    is_fresh || (make_tree)
+done
+PATH=$tree/bin:$PATH HEADLAND_LIBRARIES=$tree/libraries exec "$@"

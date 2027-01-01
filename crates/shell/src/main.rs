@@ -15,13 +15,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use headland_shell::launcher::Launcher;
+use headland_shell::picture::Picture;
 use headland_shell::saved::Saved;
 use headland_shell::session::Session;
-use headland_shell::shell::{Event, Shell};
+use headland_shell::shell::{Event, Machine, Shell};
 use headland_shell::systemd;
 use headland_speech::alsa::AlsaSound;
 use headland_speech::espeak::Espeak;
-use headland_speech::{Speaker, Trace, tones};
+use headland_speech::{Health, Speaker, Trace, tones};
 
 use console::Console;
 
@@ -32,23 +33,27 @@ const VOICE: &str = "en-us";
 const SHUT_DOWN: i32 = 10;
 
 fn main() {
-    if env::args().nth(1).as_deref() == Some("--check") {
-        // For the installer: this account can run the program and read the voice.
-        Espeak::load(VOICE).expect("no voice");
-        return;
-    }
+    // Instead of a run: greets on the sound device given and ends, without a
+    // console. The installer and the speed check use it.
+    let only_check = env::args().nth(1).as_deref() == Some("--check");
     let device = env::var("HEADLAND_AUDIO_DEVICE").unwrap_or_else(|_| "default".into());
     let (events, inbox) = channel();
     let sound_events = events.clone();
     let speaker = Speaker::start(
         || Espeak::load(VOICE).expect("no voice"),
-        AlsaSound::new(&device),
-        tones::start(),
+        move || AlsaSound::new(&device),
+        tones::start,
         open_trace(),
         move |generation| {
             let _ = sound_events.send(Event::SoundReturned(generation));
         },
     );
+    if only_check {
+        let session = Session::new(Box::new(Launcher), 1);
+        let shell = Shell::start(session, speaker, NoConsole, Saved::new(None), true);
+        shell.speaker().wait(Duration::from_secs(15));
+        exit(i32::from(shell.speaker().health() != Health::Working));
+    }
     let console = Console::take_over().expect("no text console on standard input");
     let number = console.number();
     let in_front = console.is_in_front();
@@ -79,6 +84,16 @@ fn main() {
         if started.elapsed() > Duration::from_secs(10) {
             shell.keep_position();
         }
+    }
+}
+
+struct NoConsole;
+
+impl Machine for NoConsole {
+    fn show(&mut self, _: Picture) {}
+
+    fn show_console(&mut self, _: u8) -> Result<(), String> {
+        Err("there is none".into())
     }
 }
 

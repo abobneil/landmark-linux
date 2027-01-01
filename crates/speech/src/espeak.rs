@@ -6,7 +6,7 @@
 //! be stopped while the library or the device does not come back from a call.
 //! Then only systemd helps, by starting the shell again.
 
-use std::ffi::{CString, c_char, c_int, c_short, c_uint, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_short, c_uint, c_void};
 use std::ops::ControlFlow;
 use std::ptr;
 use std::sync::Mutex;
@@ -23,7 +23,7 @@ const PARAMETER_RATE: c_int = 1;
 
 type SynthCallback = unsafe extern "C" fn(*mut c_short, c_int, *mut c_void) -> c_int;
 
-#[link(name = "espeak-ng")]
+#[link(name = "espeak-ng", kind = "static")]
 unsafe extern "C" {
     fn espeak_Initialize(
         output: c_int,
@@ -49,6 +49,50 @@ unsafe extern "C" {
 /// The library hands over sound in pieces of this length.
 const BUFFER_MS: c_int = 10;
 
+macro_rules! voice_file {
+    ($name:literal) => {
+        include_bytes!(concat!(env!("HEADLAND_LIBRARIES"), "/voice/", $name))
+    };
+}
+
+/// The folder in which the library believes its files are, and the files. They
+/// are part of the program, so that no missing file can take the voice away.
+const FOLDER: &CStr = c"voice";
+const FILES: [(&CStr, &[u8]); 6] = [
+    (c"voice/phontab", voice_file!("phontab")),
+    (c"voice/phonindex", voice_file!("phonindex")),
+    (c"voice/phondata", voice_file!("phondata")),
+    (c"voice/intonations", voice_file!("intonations")),
+    (c"voice/en_dict", voice_file!("en_dict")),
+    (c"voice/lang/en-us", voice_file!("en-US")),
+];
+
+/// The library calls this to find out how long a file is. Like its own
+/// function it answers with a negative error number if there is none.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn headland_voice_length(path: *const c_char) -> c_int {
+    // SAFETY: the library passes a text that ends with a zero.
+    let path = unsafe { CStr::from_ptr(path) };
+    if path == FOLDER {
+        return -libc::EISDIR;
+    }
+    let file = FILES.iter().find(|(name, _)| *name == path);
+    file.map_or(-libc::ENOENT, |(_, bytes)| bytes.len() as c_int)
+}
+
+/// The library calls this instead of fopen.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn headland_voice_open(path: *const c_char, _: *const c_char) -> *mut libc::FILE {
+    // SAFETY: as above. The stream only reads, and the bytes are always there.
+    unsafe {
+        let path = CStr::from_ptr(path);
+        let file = FILES.iter().find(|(name, _)| *name == path);
+        file.map_or(ptr::null_mut(), |(_, bytes)| {
+            libc::fmemopen(bytes.as_ptr() as *mut c_void, bytes.len(), c"r".as_ptr())
+        })
+    }
+}
+
 /// The voice. The library keeps its state in global variables, so there can
 /// only be one.
 pub struct Espeak {
@@ -63,14 +107,13 @@ impl Espeak {
             return Err("eSpeak NG is already in use".into());
         }
         let name = CString::new(language).map_err(|_| "bad language name")?;
-        // SAFETY: the arguments follow speak_lib.h; a null path means the
-        // place where the library was installed. The callback is set before
+        // SAFETY: the arguments follow speak_lib.h. The callback is set before
         // anything is spoken, as the library requires.
         unsafe {
             let rate = espeak_Initialize(
                 AUDIO_OUTPUT_SYNCHRONOUS,
                 BUFFER_MS,
-                ptr::null(),
+                FOLDER.as_ptr(),
                 INITIALIZE_DONT_EXIT,
             );
             if rate != SAMPLE_RATE as c_int {
@@ -165,6 +208,14 @@ mod tests {
         let normal = length(&mut voice, "Settings, 2 of 4", 175);
         assert!(normal > SAMPLE_RATE as usize / 2, "only {normal} samples");
         assert!(length(&mut voice, "Settings, 2 of 4", 350) < normal * 7 / 10);
+
+        // Letters beyond ASCII are letters, not symbols to be read out, also on
+        // a computer without locales.
+        // SAFETY: the name is a valid text, and no other test uses a locale.
+        unsafe { libc::setlocale(libc::LC_ALL, c"C".as_ptr()) };
+        let accent = length(&mut voice, "café", 175);
+        let plain = length(&mut voice, "cafay", 175);
+        assert!(accent < plain * 5 / 4, "{accent}, {plain}");
 
         let mut pieces = 0;
         voice

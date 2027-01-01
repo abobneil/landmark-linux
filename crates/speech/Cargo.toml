@@ -13,7 +13,6 @@ publish.workspace = true
 testing = []
 
 [dependencies]
-alsa = "0.12"
 libc.workspace = true
 
 [lints]
