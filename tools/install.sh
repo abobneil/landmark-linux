@@ -51,7 +51,7 @@ rm -f "$program"
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 cp -r system/. "$staging"
-install -m 755 "$program" "$staging/usr/lib/headland/"
+install "$program" "$staging/usr/lib/headland/"
 
 # A program built on a newer system than Debian 13 would not start there.
 needs=$(grep -ao 'GLIBC_2\.[0-9]*' "$staging/usr/lib/headland/headland-shell" | sort -Vu | tail -1)
@@ -66,6 +66,9 @@ for name in HEADLAND_AUDIO_DEVICE HEADLAND_SPEECH_TRACE HEADLAND_SHUT_DOWN; do
         echo "$name=${!name}"
     fi
 done > "$staging/etc/headland/shell.env"
+# Not the rights that the files happen to have here.
+chmod -R u=rwX,go=rX "$staging"
+chmod 755 "$staging"/usr/lib/headland/*
 
 # One connection carries the script and the files. bash takes its script from a
 # pipe byte by byte, and the braces make it read the whole script before tar
@@ -74,6 +77,7 @@ done > "$staging/etc/headland/shell.env"
     cat << 'REMOTE'
 {
 set -e
+umask 022
 files=$(mktemp -d)
 tar -xz -C "$files"
 
@@ -98,15 +102,30 @@ for package in libespeak-ng1 espeak-ng-data libasound2t64 kbd console-setup-linu
         DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends $package
     fi
 done < /dev/null
+# The shell's own folders get these rights even if they were there before.
+install -d -o root -g root -m 755 /usr/lib/headland /etc/headland
 cp -r --remove-destination "$files/." /
 rm -r "$files"
 systemctl daemon-reload
 systemd-sysusers headland.conf
 own_account || { echo "The account for the shell is not as it should be." >&2; exit 1; }
 sysctl -q -p /usr/lib/sysctl.d/90-headland.conf
+# Nobody should lose the login on the first console to a shell that is silent.
+give_up() {
+    systemctl disable --now headland-shell.service
+    systemctl unmask getty@tty1.service
+    systemctl start getty@tty1.service
+    echo "$1 It is installed but switched off, and the first console is a login." >&2
+    exit 1
+}
+timeout 20 runuser -u headland -- /usr/lib/headland/headland-shell --check ||
+    give_up "The shell cannot run on this computer."
 systemctl mask --now getty@tty1.service
 systemctl enable headland-shell.service
-systemctl restart headland-shell.service
+systemctl restart headland-shell.service || {
+    systemctl --no-pager --lines=20 status headland-shell.service || true
+    give_up "The shell did not start."
+}
 systemctl --no-pager --lines=5 status headland-shell.service
 exit
 }

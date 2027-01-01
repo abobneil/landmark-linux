@@ -115,12 +115,17 @@ pub fn read_input(own: u8, mut in_front: bool, events: &Sender<Event>) -> io::Re
     // Not io::stdin(), whose own buffer could hold keys that poll() can't see.
     let mut keys = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let mut front = File::open(FRONT)?;
+    // Another handle, because reading the first one also arms poll() for the
+    // next change, and no change may be missed.
+    let mut front_now = File::open(FRONT)?;
     let mut decoder = Decoder::default();
+    let mut changed = false;
     loop {
         // Before the keys: what comes while another console is in front is not
-        // meant for the shell. Reading also arms poll() for the next change.
+        // meant for the shell. After a change the person is back even if this
+        // thread was too slow to see them leave.
         let now = front_console(&mut front)? == own;
-        if now && !in_front {
+        if now && (changed || !in_front) {
             decoder = Decoder::default();
             let _ = events.send(Event::Returned);
         } else if in_front && !now {
@@ -141,13 +146,14 @@ pub fn read_input(own: u8, mut in_front: bool, events: &Sender<Event>) -> io::Re
             }
             return Err(error);
         }
+        changed = wait[1].revents != 0;
         if wait[0].revents != 0 {
             let mut bytes = [0; 64];
             let count = keys.read(&mut bytes)?;
             if count == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            if !in_front || front_console(&mut front)? != own {
+            if !in_front || changed || front_console(&mut front_now)? != own {
                 continue;
             }
             for byte in &bytes[..count] {

@@ -22,7 +22,6 @@ const WRITES_BETWEEN_LOOKS: u32 = 20;
 pub struct AlsaSound {
     name: String,
     open: Option<Open>,
-    /// So that a problem is reported once, not a hundred times a second.
     last_problem: String,
 }
 
@@ -42,6 +41,9 @@ impl From<alsa::Error> for Problem {
     fn from(error: alsa::Error) -> Self {
         let kind = match error.errno() {
             libc::ENOENT | libc::ENODEV | libc::ENXIO => NoSound::Absent,
+            // Not to be repaired with snd_pcm_prepare: "plughw" holds sound in
+            // its rate converter, and that would throw it away unheard.
+            libc::EPIPE => NoSound::RanDry,
             _ => NoSound::Broken,
         };
         Self {
@@ -71,7 +73,7 @@ impl AlsaSound {
         self.prepare(&device)?;
         if screen.is_some() {
             let silence = vec![0; (SAMPLE_RATE * LEAD_IN_MILLISECONDS / 1000) as usize];
-            self.write_all(&device, &silence)?;
+            Self::write_all(&device, &silence)?;
         }
         Ok(Open {
             device,
@@ -109,38 +111,35 @@ impl AlsaSound {
         Ok(())
     }
 
-    fn write_all(&self, device: &PCM, mut samples: &[i16]) -> Result<(), Problem> {
+    fn write_all(device: &PCM, mut samples: &[i16]) -> Result<(), Problem> {
         let output = device.io_i16()?;
         while !samples.is_empty() {
-            match output.writei(samples) {
-                Ok(count) => samples = &samples[count..],
-                // The device ran dry. All it had was heard, so there is a gap,
-                // but nothing is missing. Carry on where we were.
-                Err(error) if error.errno() == libc::EPIPE => {
-                    eprintln!("sound device {} ran dry", self.name);
-                    device.prepare()?;
-                }
-                Err(error) => return Err(error.into()),
-            }
+            samples = &samples[output.writei(samples)?..];
         }
         Ok(())
     }
 
     fn try_write(&mut self, samples: &[i16]) -> Result<(), Problem> {
-        let mut open = match self.open.take() {
-            Some(open) => open,
-            None => self.open()?,
-        };
+        if self.open.is_none() {
+            self.open = Some(self.open()?);
+        }
+        let open = self.open.as_mut().expect("it was just opened");
         open.writes += 1;
-        if open.writes % WRITES_BETWEEN_LOOKS == 0
+        if open.writes.is_multiple_of(WRITES_BETWEEN_LOOKS)
             && let Some(screen) = &open.screen
         {
             screen.must_be_on()?;
         }
-        self.write_all(&open.device, samples)?;
-        // Only now: after any problem the device is closed and starts afresh.
-        self.open = Some(open);
-        Ok(())
+        Self::write_all(&open.device, samples)
+    }
+
+    /// Reports a problem once, not a hundred times a second.
+    fn report(&mut self, problem: Problem) -> NoSound {
+        if problem.text != self.last_problem {
+            eprintln!("sound device {}: {}", self.name, problem.text);
+            self.last_problem = problem.text;
+        }
+        problem.kind
     }
 }
 
@@ -183,28 +182,21 @@ impl Screen {
 
 impl Sound for AlsaSound {
     fn write(&mut self, samples: &[i16]) -> Result<(), NoSound> {
-        match self.try_write(samples) {
-            Ok(()) => {
-                self.last_problem.clear();
-                Ok(())
-            }
-            Err(problem) => {
-                if problem.text != self.last_problem {
-                    eprintln!("sound device {}: {}", self.name, problem.text);
-                    self.last_problem = problem.text;
-                }
-                Err(problem.kind)
-            }
-        }
+        self.try_write(samples)
+            .map_err(|problem| self.report(problem))?;
+        self.last_problem.clear();
+        Ok(())
     }
 
-    fn waiting(&self) -> Result<usize, NoSound> {
+    fn waiting(&mut self) -> Result<usize, NoSound> {
         let open = self.open.as_ref().ok_or(NoSound::Absent)?;
         match open.device.delay() {
             Ok(samples) => Ok(samples.max(0) as usize),
-            // Ran dry: everything was played.
-            Err(error) if error.errno() == libc::EPIPE => Ok(0),
-            Err(error) => Err(Problem::from(error).kind),
+            Err(error) => Err(self.report(error.into())),
         }
+    }
+
+    fn close(&mut self) {
+        self.open = None;
     }
 }

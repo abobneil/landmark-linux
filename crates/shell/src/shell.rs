@@ -1,6 +1,8 @@
 //! What the shell does with each thing that happens.
 
 use std::ops::ControlFlow;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use headland_speech::Speaker;
@@ -29,8 +31,15 @@ pub enum Event {
     Left,
     /// The shell's console is in front again after another one was.
     Returned,
-    /// The sound device went away, and is back.
-    SoundReturned,
+    /// The sound device went away, and is back. The number says which time.
+    SoundReturned(u64),
+}
+
+/// Something the person must know. It comes before all other words until they
+/// were heard to the end once.
+struct Notice {
+    words: &'static str,
+    heard: Arc<AtomicBool>,
 }
 
 pub struct Shell<M> {
@@ -39,8 +48,9 @@ pub struct Shell<M> {
     speaker: Speaker,
     machine: M,
     saved: Saved,
-    /// Whether another console is in front.
+    /// Whether another console is in front. Keys are then not for the shell.
     away: bool,
+    notice: Option<Notice>,
     /// The first words, if the person was away at the start.
     greeting: Option<String>,
 }
@@ -54,6 +64,7 @@ impl<M: Machine> Shell<M> {
         mut saved: Saved,
         in_front: bool,
     ) -> Self {
+        let mut notice = None;
         let greeting = match saved.take() {
             Start::Fresh => session.greeting(),
             Start::AfterFailure(position) => {
@@ -62,7 +73,11 @@ impl<M: Machine> Shell<M> {
             }
             Start::AfterFailedShutDown(position) => {
                 session.restore(&position);
-                session.greeting_after_failed_shut_down()
+                notice = Some(Notice {
+                    words: "Shutting down failed.",
+                    heard: Arc::default(),
+                });
+                session.arrive()
             }
         };
         let mut shell = Self {
@@ -72,6 +87,7 @@ impl<M: Machine> Shell<M> {
             machine,
             saved,
             away: !in_front,
+            notice,
             greeting: None,
         };
         if in_front {
@@ -88,18 +104,18 @@ impl<M: Machine> Shell<M> {
 
     /// Notes the position as one that is safe to come back to.
     pub fn keep_position(&mut self) {
-        self.saved.keep(&self.session.save());
+        let unheard = self.unheard().is_some();
+        self.saved.keep(&self.session.save(), unheard);
     }
 
     /// Breaks when the computer should be shut down.
     pub fn take(&mut self, event: Event) -> ControlFlow<()> {
         match event {
+            // Typed before the switch, or meant for the other console.
+            Event::Key { .. } if self.away => {}
             Event::Key { code, down } => return self.key(code, down),
-            Event::Left => {
-                self.away = true;
-                // The keys are let go at the other console.
-                self.keyboard.release_all();
-            }
+            Event::Left => self.leave(),
+            Event::Returned if !self.away => {}
             Event::Returned => {
                 self.away = false;
                 self.speaker.stop();
@@ -109,9 +125,9 @@ impl<M: Machine> Shell<M> {
                 };
                 self.say(&words);
             }
-            Event::SoundReturned => {
-                // Nobody heard the last words. They may be out of date, too.
-                self.speaker.stop();
+            Event::SoundReturned(generation) => {
+                // The speaker has dropped all words from before.
+                self.speaker.returned(generation);
                 if !self.away {
                     let words = self.session.where_am_i();
                     self.say(&words);
@@ -129,6 +145,10 @@ impl<M: Machine> Shell<M> {
         self.speaker.trace().key(&press.name());
         self.speaker.stop();
         let reaction = self.session.press(&press);
+        if reaction.effect == Some(Effect::ShutDown) {
+            // This is another try.
+            self.notice = None;
+        }
         if let Some(words) = reaction.say {
             self.say(&words);
         }
@@ -136,7 +156,10 @@ impl<M: Machine> Shell<M> {
             None => self.keep_position(),
             Some(Effect::Console(number)) => {
                 let words = match self.machine.show_console(number) {
-                    Ok(()) => self.session.went_to_console(number),
+                    Ok(()) => {
+                        self.leave();
+                        self.session.went_to_console(number)
+                    }
                     Err(problem) => {
                         eprintln!("cannot show console {number}: {problem}");
                         self.session.stayed(number)
@@ -145,7 +168,7 @@ impl<M: Machine> Shell<M> {
                 self.say(&words);
             }
             Some(Effect::ShutDown) => {
-                self.saved.shutting_down(&self.session.save());
+                self.saved.keep(&self.session.save(), true);
                 self.speaker.wait(Duration::from_secs(5));
                 return ControlFlow::Break(());
             }
@@ -153,9 +176,28 @@ impl<M: Machine> Shell<M> {
         ControlFlow::Continue(())
     }
 
+    fn leave(&mut self) {
+        self.away = true;
+        // The keys are let go at the other console.
+        self.keyboard.release_all();
+    }
+
+    fn unheard(&mut self) -> Option<&mut Notice> {
+        self.notice
+            .take_if(|notice| notice.heard.load(Ordering::Acquire));
+        self.notice.as_mut()
+    }
+
     /// Speaks first, then draws.
     fn say(&mut self, words: &str) {
-        self.speaker.say(words, self.session.rate());
+        let words = match self.unheard() {
+            Some(notice) => &format!("{} {words}", notice.words),
+            None => words,
+        };
+        let heard = self.speaker.say(words, self.session.rate());
+        if let Some(notice) = &mut self.notice {
+            notice.heard = heard;
+        }
         let place = self.session.place();
         let cursor = self.session.cursor();
         let hints = spoken::hints(&place, cursor, self.session.can_go_back());

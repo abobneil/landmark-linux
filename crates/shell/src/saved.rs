@@ -18,7 +18,8 @@ pub enum Start {
 
 pub struct Saved {
     path: Option<PathBuf>,
-    last: String,
+    /// What is in the file, as far as known.
+    last: Option<String>,
 }
 
 const SHUTTING_DOWN: &str = "shutting down\n";
@@ -28,44 +29,43 @@ impl Saved {
     pub fn new(folder: Option<&Path>) -> Self {
         Self {
             path: folder.map(|folder| folder.join("position")),
-            last: String::new(),
+            last: None,
         }
     }
 
-    /// Reads the file and empties it until the next `keep`: if going back to
-    /// that position is what fails, the next start is at the launcher.
+    /// Reads the file and takes the position out of it until the next `keep`:
+    /// if going back there is what fails, the next start is at the launcher.
+    /// That shutting down failed stays in it.
     pub fn take(&mut self) -> Start {
         let Some(path) = &self.path else {
             return Start::Fresh;
         };
         let saved = std::fs::read_to_string(path).ok();
-        self.write("");
-        match saved {
-            None => Start::Fresh,
+        let (start, rest) = match saved {
+            None => (Start::Fresh, ""),
             Some(saved) => match saved.strip_prefix(SHUTTING_DOWN) {
-                Some(position) => Start::AfterFailedShutDown(position.into()),
-                None => Start::AfterFailure(saved),
+                Some(position) => (Start::AfterFailedShutDown(position.into()), SHUTTING_DOWN),
+                None => (Start::AfterFailure(saved), ""),
             },
-        }
+        };
+        self.write(rest);
+        start
     }
 
-    pub fn keep(&mut self, position: &str) {
-        if position != self.last {
-            self.write(position);
-        }
-    }
-
-    /// Notes that the shell ends because the computer should go off.
-    pub fn shutting_down(&mut self, position: &str) {
-        self.write(&format!("{SHUTTING_DOWN}{position}"));
+    /// `shutting_down` is whether the shell ends because the computer should go
+    /// off, or the person does not know yet that this failed.
+    pub fn keep(&mut self, position: &str, shutting_down: bool) {
+        let mark = if shutting_down { SHUTTING_DOWN } else { "" };
+        self.write(&format!("{mark}{position}"));
     }
 
     fn write(&mut self, text: &str) {
-        if let Some(path) = &self.path
+        if self.last.as_deref() != Some(text)
+            && let Some(path) = &self.path
             && let Err(error) = std::fs::write(path, text)
         {
             eprintln!("cannot remember the position: {error}");
         }
-        self.last = text.into();
+        self.last = Some(text.into());
     }
 }

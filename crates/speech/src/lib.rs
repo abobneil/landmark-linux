@@ -4,6 +4,7 @@ pub mod alsa;
 pub mod espeak;
 #[cfg(any(test, feature = "testing"))]
 pub mod fake;
+mod output;
 pub mod speaker;
 pub mod tones;
 pub mod trace;
@@ -34,17 +35,22 @@ pub enum NoSound {
     /// There is nothing to play on: no such device yet, unplugged, or an HDMI
     /// screen that is off. All one can do is wait for it.
     Absent,
+    /// The device had nothing left to play, because the computer was too busy
+    /// to give it more in time. Some of what it was given may be lost.
+    RanDry,
     /// The device is there and does not work.
     Broken,
 }
 
 /// Plays samples. Implement this to replace the sound device.
 pub trait Sound: Send {
-    /// Plays the samples after those already given. Waits while the device has
-    /// enough to play. After an error the samples in the device are lost, and
-    /// the next call tries to open it again.
+    /// Plays the samples after those already given. Opens the device first if
+    /// it is closed. Waits while the device has enough to play.
     fn write(&mut self, samples: &[i16]) -> Result<(), NoSound>;
 
     /// How many of the samples already given have not been played yet.
-    fn waiting(&self) -> Result<usize, NoSound>;
+    fn waiting(&mut self) -> Result<usize, NoSound>;
+
+    /// Forgets the device and all sound in it. Called after every problem.
+    fn close(&mut self);
 }

@@ -1,8 +1,10 @@
 //! The eSpeak NG voice.
 //!
 //! The library is called directly, with no speech server in between: fewer
-//! parts that can fail, and a stop takes effect within one piece of sound.
-//! What the sound device already holds is still heard.
+//! parts that can fail. It looks for a stop each time it hands over a piece of
+//! sound. What the sound device already holds is still heard, and nothing can
+//! be stopped while the library or the device does not come back from a call.
+//! Then only systemd helps, by starting the shell again.
 
 use std::ffi::{CString, c_char, c_int, c_short, c_uint, c_void};
 use std::ops::ControlFlow;

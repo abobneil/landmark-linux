@@ -21,8 +21,9 @@ RuntimeDirectoryPreserve=yes
 
 Restart=always
 RestartSec=100ms
-# The shell says it is ready, and then that it is well, only while its voice
-# is loaded and its sound is being played.
+# The shell says it is ready, and then that it is well, only while its voice is
+# loaded and its sound device plays. The one exception is a device that is not
+# there, such as a screen that is off: the shell waits for it in silence.
 TimeoutStartSec=15
 WatchdogSec=10
 TimeoutStopSec=5

@@ -78,9 +78,9 @@ impl Session {
         self.remember(format!("Headland restarted. {}", self.arrival()))
     }
 
-    /// The first words after the computer was told to shut down and did not.
-    pub fn greeting_after_failed_shut_down(&mut self) -> String {
-        self.remember(format!("Shutting down failed. {}", self.arrival()))
+    /// The place alone, when the shell has something else to say first.
+    pub fn arrive(&mut self) -> String {
+        self.remember(self.arrival())
     }
 
     pub fn went_to_console(&mut self, number: u8) -> String {

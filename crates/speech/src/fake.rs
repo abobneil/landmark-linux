@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::{NoSound, SAMPLE_RATE, Sound, Voice};
 
@@ -47,7 +47,12 @@ impl Voice for FakeVoice {
 pub enum Device {
     Playing,
     /// Takes samples, however many, but plays none.
-    Paused,
+    Stalled,
+    /// Takes samples, but cannot say how many it has played.
+    Unsure,
+    /// Plays silence, and breaks when it gets words.
+    RefusesWords,
+    RunsDry,
     Absent,
     Broken,
     /// Never comes back from a call.
@@ -64,9 +69,37 @@ struct State {
     device: Device,
     buffer: VecDeque<i16>,
     heard: Vec<i16>,
+    /// How many more pieces to take before holding.
+    hold_after: Option<usize>,
+    /// Whether the words have come from which on the pieces count.
+    counting: bool,
+    holding: bool,
 }
 
 const CAPACITY: usize = LETTER * 10;
+
+/// While this exists, the device waits in the middle of some words.
+pub struct Hold(FakeSound);
+
+impl Hold {
+    /// Returns once the device is holding.
+    pub fn wait(&self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.0.lock().holding {
+            assert!(Instant::now() < deadline, "the device got no words");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let mut state = self.0.lock();
+        state.hold_after = None;
+        state.counting = false;
+        state.holding = false;
+    }
+}
 
 impl FakeSound {
     pub fn new(device: Device) -> Self {
@@ -75,17 +108,22 @@ impl FakeSound {
                 device,
                 buffer: VecDeque::new(),
                 heard: Vec::new(),
+                hold_after: None,
+                counting: false,
+                holding: false,
             })),
         }
     }
 
     pub fn set(&self, device: Device) {
-        let mut state = self.lock();
-        if matches!(device, Device::Absent | Device::Broken) {
-            // What the device held is gone with it.
-            state.buffer.clear();
-        }
-        state.device = device;
+        self.lock().device = device;
+    }
+
+    /// Takes this many pieces of the next words and of what follows them, and
+    /// then nothing until the answer is dropped.
+    pub fn hold_words(&self, pieces: usize) -> Hold {
+        self.lock().hold_after = Some(pieces);
+        Hold(self.clone())
     }
 
     /// The letters that were heard whole.
@@ -112,35 +150,52 @@ impl FakeSound {
 
 impl Sound for FakeSound {
     fn write(&mut self, samples: &[i16]) -> Result<(), NoSound> {
+        let words = samples.iter().any(|sample| *sample != 0);
         loop {
             let mut state = self.lock();
-            let full = state.buffer.len() + samples.len() > CAPACITY;
-            match state.device {
-                Device::Absent => return Err(NoSound::Absent),
-                Device::Broken => return Err(NoSound::Broken),
-                Device::Playing if !full => {
-                    state.buffer.extend(samples);
-                    return Ok(());
-                }
-                Device::Paused => {
-                    state.buffer.extend(samples);
-                    drop(state);
-                    thread::sleep(Duration::from_millis(1));
-                    return Ok(());
-                }
-                Device::Playing => {
-                    let played: Vec<i16> = state.buffer.drain(..samples.len()).collect();
-                    state.heard.extend(played.iter().filter(|s| **s != 0));
-                }
-                Device::Hung => {
-                    drop(state);
-                    thread::sleep(Duration::from_millis(1));
+            state.counting |= words && state.hold_after.is_some();
+            if state.counting && state.hold_after == Some(0) {
+                state.holding = true;
+            } else {
+                match state.device {
+                    Device::Absent => return Err(NoSound::Absent),
+                    Device::RunsDry => return Err(NoSound::RanDry),
+                    Device::Broken => return Err(NoSound::Broken),
+                    Device::RefusesWords if words => return Err(NoSound::Broken),
+                    Device::Hung => {}
+                    device => {
+                        state.take(samples, device != Device::Stalled);
+                        return Ok(());
+                    }
                 }
             }
+            drop(state);
+            thread::sleep(Duration::from_millis(1));
         }
     }
 
-    fn waiting(&self) -> Result<usize, NoSound> {
-        Ok(self.lock().buffer.len())
+    fn waiting(&mut self) -> Result<usize, NoSound> {
+        let state = self.lock();
+        match state.device {
+            Device::Unsure => Err(NoSound::Broken),
+            _ => Ok(state.buffer.len()),
+        }
+    }
+
+    fn close(&mut self) {
+        self.lock().buffer.clear();
+    }
+}
+
+impl State {
+    fn take(&mut self, samples: &[i16], plays: bool) {
+        if self.counting {
+            self.hold_after = self.hold_after.map(|left| left - 1);
+        }
+        self.buffer.extend(samples);
+        while plays && self.buffer.len() > CAPACITY {
+            self.heard
+                .extend(self.buffer.pop_front().filter(|sample| *sample != 0));
+        }
     }
 }

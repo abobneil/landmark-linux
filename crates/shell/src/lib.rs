@@ -7,3 +7,4 @@ pub mod saved;
 pub mod session;
 pub mod shell;
 pub mod spoken;
+pub mod systemd;

@@ -9,17 +9,20 @@
 //! {"seq":2,"t_ms":130,"event":"key","key":"down"}
 //! ```
 //!
-//! Every utterance is "queued" first and ends with exactly one of "finished",
+//! Every utterance is "queued" first and ends with one of "finished",
 //! "cancelled" and "failed". "started" comes in between if the sound device
-//! took any of its sound. The trace knows what the device says, not whether a
-//! loudspeaker was on.
+//! took any of its sound. If the shell crashes, the end is missing. The trace
+//! knows what the device says, not whether a loudspeaker was on.
 //!
-//! The trace holds everything the owner hears, so it is off unless asked for
-//! and only its owner can read the file. Never pass it a key that is part of a
-//! secret.
+//! The trace holds everything the owner hears, so it is off unless asked for,
+//! only its owner can read the file, and nobody else may be able to put files
+//! in its folder. Never pass it a key that is part of a secret.
 //!
 //! When the file is full, it is renamed to end in ".old", in place of an older
-//! one, and a new file begins. The numbers carry on.
+//! one, and a new file begins. The numbers carry on. Whoever follows the file
+//! has to open its name again then, like "tail -F" does, and may find no file
+//! for a moment. Speech matters more than its record: lines that cannot be
+//! written are left out, which shows as a gap in `seq`.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -82,10 +85,10 @@ impl Trace {
     /// Appends to `path`. If there already is a trace, `seq` and `id` carry on
     /// from it, so a restarted shell never reuses a number.
     pub fn to_file(path: &Path) -> io::Result<Self> {
-        let mut file = open_private(path)?;
+        let mut file = open_to_append(path)?;
         let mut old = String::new();
         // After a full file was set aside, the new one may not hold an id yet.
-        if let Ok(mut before) = File::open(set_aside(path)) {
+        if let Ok(mut before) = open_own(&set_aside(path), OpenOptions::new().read(true)) {
             read_some(&mut before, &mut old)?;
         }
         read_some(&mut file, &mut old)?;
@@ -132,24 +135,23 @@ impl Trace {
         let Some(open) = &self.open else { return };
         let mut open = open.lock().unwrap();
         open.seq += 1;
+        if open.size >= FULL && open.begin_new_file().is_err() {
+            return;
+        }
         // The time is read under the lock, so lines are always in time order.
         let mut line = format!("{{\"seq\":{},\"t_ms\":{},", open.seq, monotonic_ms());
         body(&mut line);
         line.push_str("}\n");
-        // Speech matters more than its record: a full disk must not stop it.
         let _ = open.file.write_all(line.as_bytes());
         open.size += line.len() as u64;
-        if open.size >= FULL {
-            let _ = open.begin_new_file();
-        }
     }
 }
 
 impl Open {
     fn begin_new_file(&mut self) -> io::Result<()> {
-        self.size = 0;
         std::fs::rename(&self.path, set_aside(&self.path))?;
-        self.file = open_private(&self.path)?;
+        self.file = open_to_append(&self.path)?;
+        self.size = 0;
         Ok(())
     }
 }
@@ -162,22 +164,35 @@ fn set_aside(path: &Path) -> PathBuf {
 
 /// Opens a file to append to that nobody else can read, even if it was there
 /// before with other rights.
-fn open_private(path: &Path) -> io::Result<File> {
-    let file = OpenOptions::new()
-        .read(true)
-        .append(true)
-        .create(true)
+fn open_to_append(path: &Path) -> io::Result<File> {
+    let folder = path.parent().filter(|folder| *folder != Path::new(""));
+    let about = std::fs::metadata(folder.unwrap_or(Path::new(".")))?;
+    if about.uid() != own_uid() || about.mode() & 0o022 != 0 {
+        return Err(io::Error::other("others can change its folder"));
+    }
+    let mut options = OpenOptions::new();
+    let file = open_own(path, options.read(true).append(true).create(true))?;
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    Ok(file)
+}
+
+/// Opens a plain file of this account and nothing else: no link, and no pipe
+/// that would keep the shell waiting.
+fn open_own(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+    let file = options
         .mode(0o600)
-        // No following of links, and no waiting if it is a pipe.
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     let about = file.metadata()?;
-    // SAFETY: geteuid has no conditions and cannot fail.
-    if !about.is_file() || about.uid() != unsafe { libc::geteuid() } {
+    if !about.is_file() || about.uid() != own_uid() {
         return Err(io::Error::other("not a file of this account"));
     }
-    file.set_permissions(Permissions::from_mode(0o600))?;
     Ok(file)
+}
+
+fn own_uid() -> u32 {
+    // SAFETY: geteuid has no conditions and cannot fail.
+    unsafe { libc::geteuid() }
 }
 
 /// Reads the end of a trace file. Full files are a little larger than `FULL`.
@@ -240,12 +255,20 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    /// A trace file in a folder of its own.
     struct TempFile(PathBuf);
 
     impl TempFile {
         fn new(name: &str) -> Self {
-            let file = format!("headland-{}-{name}", std::process::id());
-            Self(std::env::temp_dir().join(file))
+            let folder = format!("headland-trace-{}-{name}", std::process::id());
+            let folder = std::env::temp_dir().join(folder);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
+            Self(folder.join("trace"))
+        }
+
+        fn folder(&self) -> &Path {
+            self.0.parent().unwrap()
         }
 
         /// The file with the times taken out, because they differ on every run.
@@ -264,8 +287,7 @@ mod tests {
 
     impl Drop for TempFile {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-            let _ = std::fs::remove_file(set_aside(&self.0));
+            let _ = std::fs::remove_dir_all(self.folder());
         }
     }
 
@@ -314,6 +336,37 @@ mod tests {
         std::fs::write(&target.0, "").unwrap();
         std::os::unix::fs::symlink(&target.0, &link.0).unwrap();
         assert!(Trace::to_file(&link.0).is_err());
+    }
+
+    #[test]
+    fn needs_a_folder_that_others_cannot_change() {
+        let file = TempFile::new("folder");
+        std::fs::set_permissions(file.folder(), Permissions::from_mode(0o770)).unwrap();
+        assert!(Trace::to_file(&file.0).is_err());
+    }
+
+    #[test]
+    fn does_not_wait_for_a_pipe_in_place_of_the_full_file() {
+        let file = TempFile::new("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(set_aside(&file.0))
+            .status();
+        assert!(made.unwrap().success());
+        assert_eq!(Trace::to_file(&file.0).unwrap().last_id(), 0);
+    }
+
+    #[test]
+    fn stops_at_the_limit_if_the_full_file_cannot_be_set_aside() {
+        let file = TempFile::new("limit");
+        let trace = Trace::to_file(&file.0).unwrap();
+        std::fs::create_dir_all(set_aside(&file.0).join("in the way")).unwrap();
+        trace.speech(SpeechEvent::Queued, 1, &"a".repeat(FULL as usize));
+        let size = std::fs::metadata(&file.0).unwrap().len();
+        trace.key("down");
+        assert_eq!(std::fs::metadata(&file.0).unwrap().len(), size);
+        std::fs::remove_dir_all(set_aside(&file.0)).unwrap();
+        trace.key("up");
+        assert_eq!(file.lines(), [r#"{"seq":3,"event":"key","key":"up"}"#]);
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! real. What counts here is what was heard and what the trace says.
 
 use std::ops::ControlFlow;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -15,12 +16,13 @@ use headland_shell::saved::Saved;
 use headland_shell::session::Session;
 use headland_shell::shell::{Event, Machine, Shell};
 use headland_speech::fake::{Device, FakeSound, FakeVoice};
-use headland_speech::{Speaker, Trace};
+use headland_speech::{Health, Speaker, Trace};
 
 const ESCAPE: u16 = 1;
 const ENTER: u16 = 28;
 const CONTROL: u16 = 29;
 const ALT: u16 = 56;
+const H: u16 = 35;
 const F2: u16 = 60;
 const END: u16 = 107;
 const DOWN: u16 = 108;
@@ -35,6 +37,7 @@ impl Folder {
         let name = format!("headland-shell-{}-{number}", std::process::id());
         let path = std::env::temp_dir().join(name);
         std::fs::create_dir(&path).unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o700)).unwrap();
         Self(path)
     }
 }
@@ -104,7 +107,9 @@ impl<'a> Rig<'a> {
             sound.clone(),
             Vec::new(),
             Trace::to_file(&trace).unwrap(),
-            move || send.send(Event::SoundReturned).unwrap(),
+            move |generation| {
+                let _ = send.send(Event::SoundReturned(generation));
+            },
         );
         let consoles = Arc::new(Mutex::new(Consoles::default()));
         let machine = FakeMachine {
@@ -143,6 +148,16 @@ impl<'a> Rig<'a> {
         }
     }
 
+    /// Loses the sound device and gets it back. The shell does not know yet.
+    fn lose_sound(&mut self) -> Event {
+        self.sound.set(Device::Absent);
+        self.until("loss", |rig| {
+            rig.shell.speaker().health() == Health::NoDevice
+        });
+        self.sound.set(Device::Playing);
+        self.returns.recv_timeout(Duration::from_secs(5)).unwrap()
+    }
+
     fn hears(&self, words: &str) {
         self.until(words, |rig| {
             rig.texts("finished")
@@ -170,39 +185,39 @@ fn any_key_stops_speech() {
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
     for key in [CONTROL, DOWN] {
-        // While the device plays nothing, no words can end.
-        rig.sound.set(Device::Paused);
+        let hold = rig.sound.hold_words(1);
         rig.press(DOWN);
         let words = rig.texts("queued").last().unwrap().clone();
-        rig.until("start", |rig| rig.texts("started").last() == Some(&words));
+        hold.wait();
         rig.press(key);
-        rig.sound.set(Device::Playing);
+        drop(hold);
         rig.until("stop", |rig| rig.texts("cancelled").last() == Some(&words));
         assert!(!rig.texts("finished").contains(&words));
     }
 }
 
 #[test]
-fn says_where_the_person_is_when_sound_returns() {
+fn says_where_the_person_is_once_when_sound_returns() {
     let folder = Folder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
-    rig.sound.set(Device::Absent);
-    rig.until("loss", |rig| {
-        rig.shell.speaker().health() != headland_speech::Health::Working
-    });
-    // The keys still work, but these words are never heard.
+    let returned = rig.lose_sound();
+    // The device plays again, but the shell has not heard of it. Its answer to
+    // a key must not be heard as well as the place.
     rig.press(DOWN);
+    rig.take(returned);
+    rig.hears("Launcher, list. Settings, 2 of 4.");
     rig.press(DOWN);
-    rig.until("failure", |rig| !rig.texts("failed").is_empty());
-    rig.sound.set(Device::Playing);
-    let event = rig.returns.recv_timeout(Duration::from_secs(5)).unwrap();
-    rig.take(event);
-    rig.hears("Launcher, list. Help, 3 of 4.");
+    rig.hears("Help, 3 of 4");
     assert_eq!(
         rig.texts("started"),
-        [GREETING, "Launcher, list. Help, 3 of 4."]
+        [
+            GREETING,
+            "Launcher, list. Settings, 2 of 4.",
+            "Help, 3 of 4"
+        ]
     );
+    assert_eq!(rig.texts("failed"), ["Settings, 2 of 4"]);
 }
 
 #[test]
@@ -230,8 +245,18 @@ fn speaks_of_a_console_only_once_it_is_there() {
     assert_eq!(rig.consoles.lock().unwrap().queued_before, 2);
     assert_eq!(rig.consoles.lock().unwrap().shown, [2]);
 
-    // The other console saw the keys being let go.
+    // These were typed before the switch, but come late.
+    for code in [CONTROL, ALT, F2] {
+        rig.take(Event::Key { code, down: false });
+    }
+    let keys = std::fs::read_to_string(folder.0.join("trace")).unwrap();
+    rig.press(H);
     rig.take(Event::Left);
+    rig.press(H);
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("trace")).unwrap(),
+        keys
+    );
     rig.take(Event::Returned);
     rig.hears("Launcher, list. Notes, 1 of 4.");
     rig.press(DOWN);
@@ -260,7 +285,6 @@ fn comes_back_after_a_failure_and_says_so() {
 
 /// What systemd does when the shell ends, with a `systemctl` that works or not.
 fn after_shell(folder: &Folder, status: &str, systemctl: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
     let fake = folder.0.join("systemctl");
     let called = folder.0.join("called");
     let script = format!(
@@ -306,6 +330,54 @@ fn a_failed_shut_down_is_announced() {
     rig.hears("Shutting down failed. Shut down the computer? No, 1 of 2.");
     rig.press(ESCAPE);
     rig.hears("Launcher. Shut down, 4 of 4.");
+}
+
+/// A shell whose computer should be off.
+fn after_failed_shut_down(folder: &Folder) -> Rig<'_> {
+    std::fs::write(folder.0.join("position"), "shutting down\n175\nsettings").unwrap();
+    Rig::start(folder, Device::Hung, true)
+}
+
+const FAILED: &str = "Shutting down failed. Launcher, list. Settings, 2 of 4.";
+
+#[test]
+fn a_failed_shut_down_is_told_until_it_was_heard() {
+    let folder = Folder::new();
+    let mut rig = after_failed_shut_down(&folder);
+    let hold = rig.sound.hold_words(3);
+    rig.sound.set(Device::Playing);
+    hold.wait();
+    rig.sound.set(Device::Absent);
+    drop(hold);
+    rig.until("failure", |rig| !rig.texts("failed").is_empty());
+    let returned = rig.lose_sound();
+    rig.take(returned);
+    rig.hears(FAILED);
+    // Now it was heard.
+    let returned = rig.lose_sound();
+    rig.take(returned);
+    rig.hears("Launcher, list. Settings, 2 of 4.");
+    rig.press(DOWN);
+    rig.hears("Help, 3 of 4");
+}
+
+#[test]
+fn a_key_does_not_hide_that_shutting_down_failed() {
+    let folder = Folder::new();
+    let mut rig = after_failed_shut_down(&folder);
+    rig.press(DOWN);
+    rig.sound.set(Device::Playing);
+    rig.hears("Shutting down failed. Help, 3 of 4");
+    rig.press(DOWN);
+    rig.hears("Shut down, 4 of 4");
+}
+
+#[test]
+fn a_crash_does_not_hide_that_shutting_down_failed() {
+    let folder = Folder::new();
+    drop(after_failed_shut_down(&folder));
+    let rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears("Shutting down failed. Launcher. Notes, 1 of 4.");
 }
 
 #[test]

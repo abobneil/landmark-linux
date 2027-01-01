@@ -6,7 +6,6 @@
 //! - `RUNTIME_DIRECTORY`: from systemd. Remembers the place after a failure.
 
 mod console;
-mod systemd;
 
 use std::env;
 use std::path::Path;
@@ -19,9 +18,10 @@ use headland_shell::launcher::Launcher;
 use headland_shell::saved::Saved;
 use headland_shell::session::Session;
 use headland_shell::shell::{Event, Shell};
+use headland_shell::systemd;
 use headland_speech::alsa::AlsaSound;
 use headland_speech::espeak::Espeak;
-use headland_speech::{Health, Speaker, Trace, tones};
+use headland_speech::{Speaker, Trace, tones};
 
 use console::Console;
 
@@ -32,6 +32,11 @@ const VOICE: &str = "en-us";
 const SHUT_DOWN: i32 = 10;
 
 fn main() {
+    if env::args().nth(1).as_deref() == Some("--check") {
+        // For the installer: this account can run the program and read the voice.
+        Espeak::load(VOICE).expect("no voice");
+        return;
+    }
     let device = env::var("HEADLAND_AUDIO_DEVICE").unwrap_or_else(|_| "default".into());
     let (events, inbox) = channel();
     let sound_events = events.clone();
@@ -40,8 +45,8 @@ fn main() {
         AlsaSound::new(&device),
         tones::start(),
         open_trace(),
-        move || {
-            let _ = sound_events.send(Event::SoundReturned);
+        move |generation| {
+            let _ = sound_events.send(Event::SoundReturned(generation));
         },
     );
     let console = Console::take_over().expect("no text console on standard input");
@@ -69,15 +74,7 @@ fn main() {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => exit(1),
         }
-        // Without these messages systemd starts the shell again: at first
-        // after TimeoutStartSec, later after WatchdogSec.
-        match shell.speaker().health() {
-            Health::Working => systemd::notify("READY=1\nWATCHDOG=1\nSTATUS=Speaking"),
-            Health::NoDevice => {
-                systemd::notify("READY=1\nWATCHDOG=1\nSTATUS=Silent: waiting for a sound device");
-            }
-            Health::Failing => systemd::notify("STATUS=Silent: the voice or sound is failing"),
-        }
+        systemd::notify(systemd::report(shell.speaker().health()));
         // The place has proved safe to come back to, even if no key was pressed.
         if started.elapsed() > Duration::from_secs(10) {
             shell.keep_position();
