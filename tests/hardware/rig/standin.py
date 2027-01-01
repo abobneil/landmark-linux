@@ -27,10 +27,13 @@ MISTAKES = {
     "slow": r'too slow: "Settings, 2 of 4" was heard after \d+ ms',
     "failed": r'"Settings, 2 of 4" failed: the shell could not speak it',
     "goes on": r"the old words went on for \d+ ms after Control was pressed",
+    # Not slow enough for anyone to call it broken, and still over the limit.
+    "sluggish": r"too slow: key to sound takes \d+\.\d ms, the limit is 50 ms",
     # With a real restart, because the HDMI link coming up must not pass for the startup sound.
     "no startup sound": r"silence: no sound was heard here",
 }
-OTHER_TESTS = {"goes on": "standin/prove-stopping.test", "no startup sound": "tests/startup.test"}
+OTHER_TESTS = {"sluggish": "standin/tests/key-to-sound.test",
+               "goes on": "standin/prove-stopping.test", "no startup sound": "tests/startup.test"}
 
 
 def install(target, folder, audio, real):

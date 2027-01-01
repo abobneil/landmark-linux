@@ -78,7 +78,7 @@ class Report:
                 out.writeframes(data)
             (folder / f"{number}.txt").write_text(f"{speed}\n{text}\n")
 
-    def finish(self, target=None):
+    def finish(self, target=None, bench=None):
         def every(name):
             return [value for result in self.results for value in getattr(result, name)]
 
@@ -89,6 +89,13 @@ class Report:
             self.say(f"  Of that, from the key to 'started' in the trace: {spread(every('trace_delays'))}.")
         if lags:
             self.say(f"'started' in the trace to sound at the KVM: {spread(lags)}.")
+        if bench and lags:
+            waiting = statistics.median(lags) - bench.recording
+            self.say(f"  Of that, {bench.recording * 1000:.0f} ms is the recording, so the sound leaves the laptop "
+                     f"{waiting * 1000:.0f} ms after 'started'.")
+        if boots := every("boot_to_speech"):
+            self.say(f"Kernel start to the first spoken word: median {statistics.median(boots):.2f} s, "
+                     f"worst {max(boots):.2f} s, {len(boots)} measured.")
         if silences:
             self.say(f"Key press to silence, when speech is stopped: {spread(silences)}.")
         if differences := every("differences"):
@@ -161,7 +168,7 @@ def main():
             report.say("The rig caught every mistake." if ok else "THE RIG MISSED SOMETHING: see above.")
         else:
             report.say(f"{passed} of {len(report.results)} passed.")
-        report.finish(target)
+        report.finish(target, runner.bench)
         return 0 if ok else 1
     except (RigError, script.ScriptError, OSError) as error:
         # Not a failed test: nothing was learned about Headland.

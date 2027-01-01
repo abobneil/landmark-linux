@@ -38,6 +38,7 @@ What you can expect:
 - `expect failure of "Settings, 2 of 4"`. The shell reports that it could not speak this.
 - `expect a sound`. A sound that is not speech, such as the one at startup.
 - `expect silence for 2 seconds`. Nothing is said for that long.
+- `expect key to sound within the limit`. This is the last step of a test with at least 20 key presses. It judges the delays of all of them together, against the limit in `rig/limits.py`.
 
 Add a time limit with `within 300 milliseconds` or `within 2 seconds`. It counts from the key press to the moment the sound is heard, and for a second utterance from the end of the first. Without one, the limit is half a second after a key press and five seconds after a restart.
 
@@ -63,9 +64,11 @@ Each run leaves a folder in `results/`, which git ignores. A failed test keeps i
 ## What is needed
 
 - On the KVM's computer: Python 3.12 or later, pyserial and ffmpeg. The KVM's keyboard has to be a CH9329 chip, as in the NanoKVM-USB.
-- On the laptop: ssh for a user who can use sudo without a password, `espeak-ng`, and Headland running as `headland-shell.service` with its speech trace on. Its sound has to go to the HDMI port.
+- On the laptop: ssh for a user who can use sudo without a password, `espeak-ng` and `python3` for the tests themselves, and Headland running as `headland-shell.service` with its speech trace on. Its sound has to go to the HDMI port.
 
 The voice, speed and pitch in the settings have to be the ones the shell uses. `rig/config.py` lists every setting.
+
+Headland itself needs neither Python nor anything in this folder. This is a test tool, and nothing of it is shipped.
 
 ## How the sound is proven
 
@@ -75,17 +78,24 @@ The right words differ from the reference by 1 to 3 decibels in the worst tenth 
 
 - Silence, a tone, other words, clipping and a sound that nothing in the trace explains all fail.
 - A wrong speed fails from about 5%, and from about 3% in long texts.
-- A dropout of 15 milliseconds or more inside a loud part is found about 9 times out of 10. Shorter ones, and ones next to a natural pause, are often missed.
+- A dropout of 8 milliseconds or more inside a loud part is found about 7 times out of 10. Shorter ones, and ones next to a natural pause, are often missed.
 - Speech that is interrupted has to be silent in the recording 150 milliseconds after the key press. The rig presses the key while the old words are loud, so that the silence proves something.
 
 The rig asks the laptop for the time all through a test and trusts the fastest answers, so it can place each event of the trace in the recording to within a few milliseconds.
 
-"Key press to sound" is measured on one clock only, from sending the key into the KVM to the sound arriving from it. It includes the KVM's own delay, so a person at the laptop waits less. Presses that interrupt other words are left out, because there the first sound cannot be told exactly.
+"Key press to sound" is measured on one clock only, from sending the key into the KVM to the sound arriving from it. It includes the delay of the KVM and the recording, so a person at the laptop waits less. Presses that interrupt other words are left out, because there the first sound cannot be told exactly.
+
+## Limits for speed
+
+`rig/limits.py` is the only place for them, and nobody raises one to make a test pass.
+
+- **Key to sound:** at most 50 milliseconds in the shell itself, for 95 of 100 key presses. `tests/key-to-sound.test` checks it. The test first stops the shell and measures what the KVM and the recording add: a small program on the laptop notes when each key arrives, and plays clicks at times it knows. That delay is taken off and printed separately. A result that is too close to the limit to be sure fails too.
+- **Start of the kernel to the first spoken word:** measured at every `restart the computer` and printed. It has no limit yet.
 
 ## Checking the rig itself
 
 - `python3 -m unittest discover -s selftest` checks the parts that need no laptop.
-- `./run --prove` puts a small stand-in for the shell on the laptop, lets it make one mistake after another, and checks that the rig gives the right reason for each. If the real shell is installed, it steps aside and is put back. The stand-in needs `python3` on the laptop.
+- `./run --prove` puts a small stand-in for the shell on the laptop, lets it make one mistake after another, and checks that the rig gives the right reason for each. If the real shell is installed, it steps aside and is put back.
 - `./run --stand-in` runs the normal tests against the stand-in.
 - `./run --remove-stand-in` cleans up if a run was broken off. Runs normally do that themselves.
 

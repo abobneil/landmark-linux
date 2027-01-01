@@ -12,7 +12,8 @@ class ScriptError(Exception):
 @dataclass
 class Step:
     line: int
-    kind: str            # restart shell, restart computer, press, type, type secret, expect, sound, silence, rate
+    kind: str            # restart shell, restart computer, press, type, type secret, expect, sound, silence, rate,
+                         # key to sound
     text: str = ""
     limit: float | None = None
     interrupted: bool = False
@@ -43,6 +44,7 @@ PATTERNS = [
     (r"press (.+)", lambda m: ("press", {"text": m[1]})),
     (rf"type secret {QUOTED}", lambda m: ("type secret", {"text": m[1]})),
     (rf"type {QUOTED}", lambda m: ("type", {"text": m[1]})),
+    (r"expect key to sound within the limit", lambda m: ("key to sound", {})),
     (rf"expect a sound{WITHIN}", lambda m: ("sound", {"limit": seconds(m[1], m[2])})),
     (rf"expect silence for {TIME}", lambda m: ("silence", {"limit": seconds(m[1], m[2])})),
     (rf"expect interrupted {QUOTED}{WITHIN}",
@@ -89,6 +91,8 @@ def parse(source, path=""):
             raise ScriptError(f"{where}: a test starts with 'restart Headland' or 'restart the computer'")
         if steps and kind == "restart computer":
             raise ScriptError(f"{where}: 'restart the computer' can only be the first step")
+        if steps and steps[-1].kind == "key to sound":
+            raise ScriptError(f"{where}: 'expect key to sound within the limit' has to be the last step")
         if kind not in ACTIONS and any(s.interrupted for s in steps_since_action(steps)):
             raise ScriptError(f"{where}: after 'expect interrupted' comes the key press that interrupts")
         steps.append(step)

@@ -38,6 +38,12 @@ class Target:
     def root(self, script, **options):
         return self.run("sudo bash -c " + shlex.quote(script), **options)
 
+    def audio_device(self):
+        """Where the running shell sends its sound."""
+        found = self.root(f"systemctl start {self.service}; tr '\\0' '\\n' < /proc/$(systemctl show -P MainPID "
+                          f"{self.service})/environ | sed -n 's/^HEADLAND_AUDIO_DEVICE=//p'").decode().strip()
+        return found or "default"
+
     def version(self):
         """The checksum of the installed shell, so that no result mixes two versions of it."""
         return self.run(shlex.join(["sha256sum", "--", self.program])).decode().split()[0]

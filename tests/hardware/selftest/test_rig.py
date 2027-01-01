@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from rig import RigError, keyboard, runner, script, sound, target  # noqa: E402
+from rig import RigError, delay, keyboard, limits, runner, script, sound, target  # noqa: E402
 
 RATE = 22050
 
@@ -128,6 +128,27 @@ class Words(unittest.TestCase):
         self.assertIn("cancelled", self.judge(["A"], ["A"], queued=1, started=2, cancelled=3))
         self.assertIn("failed", self.judge(["A"], ["A"], queued=1, failed=2))
         self.assertIn("never finished", self.judge(["A"], ["A"], queued=1, started=2))
+
+
+class KeyToSound(unittest.TestCase):
+    bench = delay.BenchDelay(key=0.004, recording=0.010, doubt=0.001)
+
+    def judge(self, *own, count=20):
+        delays = [value / 1000 + self.bench.total for value in own]
+        return runner.judge_key_to_sound((delays * count)[:max(count, len(own))], self.bench)[0]
+
+    def test_the_bench_is_taken_off_and_the_limit_holds(self):
+        self.assertEqual(limits.KEY_TO_SOUND, 0.050)
+        self.assertEqual(self.judge(40), "")
+        self.assertIn("too slow", self.judge(51))
+
+    def test_one_slow_press_in_twenty_is_allowed_and_two_are_not(self):
+        self.assertEqual(self.judge(*[20] * 19, 80), "")
+        self.assertIn("too slow", self.judge(*[20] * 18, 80, 80))
+
+    def test_too_few_presses_or_too_close_is_no_pass(self):
+        self.assertIn("only 19", self.judge(20, count=19))
+        self.assertIn("too close", self.judge(49.5))
 
 
 class TraceFile(unittest.TestCase):

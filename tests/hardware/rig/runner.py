@@ -5,7 +5,7 @@ import json
 import time
 from dataclasses import dataclass, field
 
-from . import RigError, capture, sound
+from . import RigError, capture, delay, limits, sound
 from .keyboard import traced_name
 from .script import ACTIONS
 from .target import Clock, Trace
@@ -24,6 +24,7 @@ class Utterance:
     id: int
     text: str
     times: dict = field(default_factory=dict)  # event -> time on this computer's clock
+    there: dict = field(default_factory=dict)  # event -> time on the laptop's clock
     doubled: bool = False
     line: int = 0
 
@@ -50,6 +51,7 @@ class Result:
     key_delays: list = field(default_factory=list)    # key sent to the KVM to key in the trace, seconds
     differences: list = field(default_factory=list)   # from the reference speech in dB, worst piece of each
     speeds: list = field(default_factory=list)        # how much slower than the reference it played
+    boot_to_speech: list = field(default_factory=list)  # kernel start to the first spoken sound, seconds
     notes: list = field(default_factory=list)
     utterances: int = 0
 
@@ -75,6 +77,7 @@ def collect(events, clock):
         item = utterances.setdefault(event.get("id"), Utterance(event.get("id"), event.get("text")))
         item.doubled |= event["event"] in item.times or event.get("text") != item.text
         item.times[event["event"]] = moment
+        item.there[event["event"]] = event["t_ms"] / 1000
     return list(utterances.values()), keys
 
 
@@ -124,6 +127,7 @@ def word_problems(group):
 class Runner:
     def __init__(self, target, keyboard, settings):
         self.target, self.keyboard, self.settings = target, keyboard, settings
+        self.bench = None  # what the test bench adds to a delay, once it is measured
 
     def run(self, test, keep):
         """`keep(name)` gives the path for a piece of evidence. Returns a Result."""
@@ -131,6 +135,8 @@ class Runner:
         groups = group_steps(test.steps)
         origin = None
         self.speed = None  # words a minute, once a test has changed it
+        if test.steps[-1].kind == "key to sound" and not self.bench:
+            self.bench = delay.measure(self.target, self.keyboard, self.settings)
         self._prepare_references(test.steps)  # now, so that the laptop is idle while it is listened to
         try:
             recorder = capture.Recorder(self.settings["HEADLAND_KVM_AUDIO"])
@@ -273,6 +279,17 @@ class Runner:
         if recording.gap() > 0.02 and origin is None:
             raise RigError(f"the recorder missed {recording.gap() * 1000:.0f} ms of sound")
         self._judge_sound(result, good, recording, fail, whole=len(good) == len(groups))
+        if origin is not None and good[0].utterances and result.lags:
+            # By the laptop's own clock, which starts with the kernel: ours cannot tell how that
+            # clock was set right before the network came up.
+            first = good[0].utterances[0]
+            result.boot_to_speech.append(first.there["started"] + result.lags[0])
+        last = groups[-1].expected[-1] if groups[-1].expected else None
+        if last and last.kind == "key to sound" and not result.failures:
+            problem, summary = judge_key_to_sound(result.delays, self.bench)
+            result.notes.append(summary)
+            if problem:
+                fail(last.line, problem)
 
     def _judge_sound(self, result, groups, recording, fail, whole):
         first = recording.sample_at(groups[0].at)
@@ -380,6 +397,24 @@ class Runner:
             if b - a - covered > sound.RATE // 20:
                 fail(groups[-1].action.line, f"a sound that nothing in the trace explains, {(b - a) / sound.RATE:.2f} s "
                                              f"long, {(moment_of(a) - groups[0].at):.2f} s into the test")
+
+
+def judge_key_to_sound(delays, bench):
+    """(problem or "", summary) for the delays of single key presses, measured through the bench."""
+    if len(delays) < limits.KEY_TO_SOUND_PRESSES:
+        return f"only {len(delays)} presses could be measured, it takes {limits.KEY_TO_SOUND_PRESSES}", "no result"
+    own = [d - bench.total for d in delays]
+    reached, limit = delay.percentile(own, 95), limits.KEY_TO_SOUND
+    summary = (f"key to sound in the shell itself: 95th percentile {reached * 1000:.1f} ms, median "
+               f"{delay.percentile(own, 50) * 1000:.1f} ms, worst {max(own) * 1000:.1f} ms, {len(own)} presses, "
+               f"each exact to {bench.doubt * 1000:.1f} ms. The limit is {limit * 1000:.0f} ms. The test bench adds "
+               f"{bench.key * 1000:.1f} ms before the key and {bench.recording * 1000:.1f} ms after the sound.")
+    if reached > limit:
+        return f"too slow: key to sound takes {reached * 1000:.1f} ms, the limit is {limit * 1000:.0f} ms", summary
+    if reached + bench.doubt > limit:
+        return (f"key to sound takes {reached * 1000:.1f} ms, too close to the limit of {limit * 1000:.0f} ms "
+                f"to be sure with an exactness of {bench.doubt * 1000:.1f} ms"), summary
+    return "", summary
 
 
 def merge(spans, slack):

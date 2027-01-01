@@ -187,6 +187,8 @@ class Speech:
                 self.cancelled.clear()
             mistake = fault() if item["text"].startswith("Settings") else ""
             data = VOICE.render(item["text"])
+            if fault() == "sluggish":
+                time.sleep(0.045)
             if mistake == "slow":
                 time.sleep(1.2)
             if mistake == "failed":
