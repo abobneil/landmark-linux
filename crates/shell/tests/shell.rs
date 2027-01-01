@@ -182,6 +182,7 @@ impl Rig<'_> {
 }
 
 const HERE: &str = "Launcher, list. Notes, 1 of 4.";
+const ELSEWHERE: &str = "Headland is on text console 1. Press Control Alt F1 to come back.";
 const WAY_BACK: &str = "Text console 2. It does not speak. Press Control Alt F1 to come back.";
 
 const GREETING: &str = "Headland. Launcher. Notes, 1 of 4.";
@@ -305,10 +306,31 @@ fn says_again_how_to_come_back_if_that_was_cut_off() {
 fn keeps_the_greeting_for_a_person_who_is_away() {
     let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, false);
-    std::thread::sleep(Duration::from_millis(50));
-    assert_eq!(rig.texts("queued"), [""; 0]);
+    rig.hears(ELSEWHERE);
+    // Once it was heard, a person who works there is left in peace.
+    let returned = rig.lose_sound();
+    rig.take(returned);
+    assert_eq!(rig.texts("queued"), [ELSEWHERE]);
     rig.take(Event::Returned);
     rig.hears(GREETING);
+    rig.take(Event::Key {
+        code: INSERT,
+        down: true,
+    });
+    rig.press(R);
+    rig.until("repeat", |rig| rig.texts("finished").len() == 3);
+    rig.hears(GREETING);
+}
+
+#[test]
+fn greets_at_once_if_the_person_comes_back_before_they_heard_how() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, false);
+    rig.take(Event::Returned);
+    rig.hears(GREETING);
+    let returned = rig.lose_sound();
+    rig.take(returned);
+    rig.hears(HERE);
 }
 
 #[test]
@@ -397,6 +419,25 @@ fn a_failed_shut_down_is_told_until_it_was_heard() {
     rig.hears("Launcher, list. Settings, 2 of 4.");
     rig.press(DOWN);
     rig.hears("Help, 3 of 4");
+}
+
+#[test]
+fn a_failed_shut_down_is_told_at_another_console_too() {
+    let folder = TempFolder::new();
+    let position = folder.join("position");
+    std::fs::write(&position, "shutting down\n175\nsettings").unwrap();
+    let mut rig = Rig::start(&folder, Device::Playing, false);
+    rig.hears(&format!("Shutting down failed. {ELSEWHERE}"));
+    rig.take(Event::Returned);
+    rig.hears("Launcher. Settings, 2 of 4.");
+    drop(rig);
+
+    // If the person comes back before that was heard, the greeting has it.
+    std::fs::write(&position, "shutting down\n175\nsettings").unwrap();
+    let mut rig = Rig::start(&folder, Device::Hung, false);
+    rig.take(Event::Returned);
+    rig.sound.set(Device::Playing);
+    rig.hears("Shutting down failed. Launcher. Settings, 2 of 4.");
 }
 
 #[test]
@@ -608,6 +649,23 @@ fn ends_as_well_if_the_way_back_from_a_console_does_not_come_through() {
     rig.settle();
     assert!(rig.ends());
     assert_eq!(rig.texts("failed"), [WAY_BACK; 5]);
+    drop(rig);
+
+    // The other console is still in front at the next start, and the one after.
+    let mut rig = Rig::start(&folder, Device::RunsDryAfter(20), false);
+    rig.settle();
+    assert!(rig.ends());
+    assert_eq!(rig.texts("failed")[5..], [ELSEWHERE; 5]);
+    drop(rig);
+
+    let mut rig = Rig::start(&folder, Device::RunsDryAfter(20), false);
+    rig.until("loss", |rig| rig.texts("failed").len() == 11);
+    rig.sound.set(Device::Playing);
+    rig.settle();
+    rig.hears(ELSEWHERE);
+    assert!(!rig.ends());
+    rig.take(Event::Returned);
+    rig.hears("Headland restarted. Launcher. Notes, 1 of 4.");
 }
 
 #[test]

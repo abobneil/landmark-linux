@@ -49,12 +49,15 @@ pub struct Shell<M> {
     notice: Option<&'static str>,
     /// Whether the last words were heard to the end.
     heard: Arc<AtomicBool>,
-    /// The first words, if the person was away at the start.
-    greeting: Option<String>,
+    /// How to greet a person who was away at the start, once they come back.
+    greeting: Option<Greeting>,
 }
 
+type Greeting = fn(&mut Session) -> String;
+
 impl<M: Machine> Shell<M> {
-    /// Greets the person, if the shell's console is the one in front.
+    /// Greets the person if the shell's console is the one in front. If not, it
+    /// says how to get there, and greets the person then.
     pub fn start(
         mut session: Session,
         speaker: Speaker,
@@ -63,16 +66,16 @@ impl<M: Machine> Shell<M> {
         in_front: bool,
     ) -> Self {
         let mut notice = None;
-        let greeting = match saved.take() {
-            Start::Fresh => session.greeting(),
+        let greeting: Greeting = match saved.take() {
+            Start::Fresh => Session::greeting,
             Start::AfterFailure(position) => {
                 session.restore(&position);
-                session.greeting_after_failure()
+                Session::greeting_after_failure
             }
             Start::AfterFailedShutDown(position) => {
                 session.restore(&position);
                 notice = Some("Shutting down failed.");
-                session.arrive()
+                Session::arrive
             }
         };
         let mut shell = Self {
@@ -84,13 +87,15 @@ impl<M: Machine> Shell<M> {
             away: !in_front,
             notice,
             heard: Arc::default(),
-            greeting: None,
+            greeting: (!in_front).then_some(greeting),
         };
-        if in_front {
-            shell.say(&greeting);
+        let first = if in_front {
+            greeting
         } else {
-            shell.greeting = Some(greeting);
-        }
+            Session::is_elsewhere
+        };
+        let words = first(&mut shell.session);
+        shell.say(&words);
         shell
     }
 
@@ -120,10 +125,8 @@ impl<M: Machine> Shell<M> {
             Event::Returned => {
                 self.away = false;
                 self.speaker.stop();
-                let words = match self.greeting.take() {
-                    Some(greeting) => greeting,
-                    None => self.session.where_am_i(),
-                };
+                let first = self.greeting.take().unwrap_or(Session::where_am_i);
+                let words = first(&mut self.session);
                 self.say(&words);
             }
             Event::SoundReturned(generation) => {
@@ -132,7 +135,7 @@ impl<M: Machine> Shell<M> {
                 if !self.away {
                     let words = self.session.where_am_i();
                     self.say(&words);
-                } else if self.greeting.is_none() && !self.was_heard() {
+                } else if !self.was_heard() {
                     // Most likely they say how to come back.
                     let words = self.session.last_words().to_string();
                     self.say(&words);

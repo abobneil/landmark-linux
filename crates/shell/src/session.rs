@@ -91,6 +91,14 @@ impl Session {
         ))
     }
 
+    /// The first words if another console is in front when the shell starts.
+    pub fn is_elsewhere(&mut self) -> String {
+        let own = self.own_console;
+        self.remember(format!(
+            "Headland is on text console {own}. Press Control Alt F{own} to come back."
+        ))
+    }
+
     pub fn stayed(&mut self, number: u8) -> String {
         self.remember(format!(
             "Text console {number} did not open. {}",

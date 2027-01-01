@@ -18,7 +18,8 @@
 //! Does everything answer? The device answers by playing or by not being there.
 //! While it only hangs or gives errors, or the voice does not load, `health` is
 //! `NoAnswer`. systemd hears nothing then, and 10 seconds after the last answer
-//! it starts the shell again.
+//! it starts the shell again. If there never was an answer, it does so 15
+//! seconds after the start, because a slow computer needs time for the voice.
 //!
 //! Are words heard? An announcement has failed if the device lost it or the
 //! voice made no sound of it. The shell then says where the person is, which is

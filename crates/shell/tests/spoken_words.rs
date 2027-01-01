@@ -251,6 +251,10 @@ fn text_consoles() {
         "Text console 2. It does not speak. Press Control Alt F1 to come back."
     );
     assert_eq!(
+        person.session.is_elsewhere(),
+        "Headland is on text console 1. Press Control Alt F1 to come back."
+    );
+    assert_eq!(
         person.session.stayed(2),
         "Text console 2 did not open. Launcher. Notes, 1 of 4."
     );

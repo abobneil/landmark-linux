@@ -231,7 +231,13 @@ impl Config {
         // The library also takes names with dots, such as "pcm.null", and finds
         // any part of `DEVICES` by them.
         let plain = |c: char| c.is_ascii_alphanumeric() || "=,_".contains(c);
-        if !["default", "plughw", "null"].contains(&device) || !arguments.chars().all(plain) {
+        let too_large = |part: &str| part.parse().is_ok_and(|number: u64| number > 31);
+        if !["default", "plughw", "null"].contains(&device)
+            || !arguments.chars().all(plain)
+            || arguments.matches(',').count() > 1
+            || arguments.matches("DEV=").count() > 1
+            || arguments.split([',', '=']).any(too_large)
+        {
             return false;
         }
         let name = CString::new(name).expect("there is no zero in it");
@@ -545,6 +551,10 @@ mod tests {
             "plughw:0,3,1",
             "plugwh:0,3",
             "plughw:0,-1",
+            "plughw:0,32",
+            "plughw:0,4294967299",
+            "plughw:0,3,DEV=0",
+            "plughw:DEV=3,DEV=0",
             "plughw:0,3.slave.pcm",
             "pcm.null",
             "pcm.null.slave.pcm",
