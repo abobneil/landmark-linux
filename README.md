@@ -2,34 +2,52 @@
 
 # Headland
 
-A Linux distribution for people who are blind or have low vision, where the person at the keyboard, the people they trust and AI agents can all work on the same computer together.
+An operating system designed for people who cannot see, where the person at the keyboard, the people they trust and AI agents can all work on the same computer together. It is built on Linux and is at the planning stage.
 
-## The pitch
+## The idea
 
-Most operating systems are designed for sight and adapted for everyone else afterwards. A blind person can usually use the result, but often cannot set it up or repair it alone. The installer is silent, an update breaks the screen reader, or a new app arrives with unlabelled buttons. Each time, the only fix is to wait for a sighted person to come over.
+Most operating systems draw a picture for the eyes, and a screen reader then tries to work out what the picture means. When it guesses wrong, a blind person gets unlabelled buttons, focus that jumps, or silence.
 
-Headland starts from the other end. It speaks from the moment it boots, including during installation and recovery. Braille displays, magnification, large text and high contrast are part of the system, not add-ons to hunt for in settings.
+Headland works the other way round. Each app states what it contains and what can be done there. Speech and braille are produced directly from that. The picture on the screen is generated from the same structure, for a sighted person who is helping. On Headland, the screen is the assistive technology.
 
-When the built-in tools are not enough, help is one request away:
+## What it is meant to do
 
-- **People you trust.** A friend or family member you have invited can join your session from their own device, see and hear what you are doing, and help. You choose who, you approve each session, you always hear when someone is connected, and you can end it with one key.
-- **AI agents.** An assistant can describe what is on the screen, read an image or an app the screen reader cannot, and carry out tasks you ask for aloud. It asks before it changes anything that matters, and it can hand over to one of your trusted people when it is stuck.
+- **Never go silent.** Headland speaks from the moment the system starts, including signing in, updates and recovery. If an update fails to speak, the computer returns to the version that did.
+- **Work the same way everywhere.** One place at a time, and every place is a list, a document or a form. The same commands work in every app. It is built for speed and is never simplified for beginners.
+- **Let people you trust help.** A friend or family member you have enrolled in advance can join your session from their own device. You hear everything they point at or do, they get control only when you press a key, and nobody can connect while you are away.
+- **Let an AI assistant help, on your terms.** The assistant can describe and explain what is in front of you. Nothing leaves your computer until you choose a provider, and everything works without AI.
+- **Trust nothing by default.** Helpers, the assistant, apps and Headland's own servers each get the least access they need, for a limited time. Approvals that matter need a key press on the physical keyboard.
 
-Help is always an option and never a requirement. The person who owns the computer stays in charge of it.
+The full design is in [DESIGN.md](DESIGN.md).
 
 ## Who it is for
 
-- Blind people who want a computer they can install, use and fix themselves.
-- People with low vision, including those losing sight later in life, who need a screen that adapts to them.
-- Family and friends who help from a distance, and who today do it over the phone by asking "what does it say now?"
+The first release is for experienced screen reader users, and it is designed and tested with a blind person who has used screen readers for decades.
+
+People who are not technical, people who have recently lost their sight and people with low vision come in later stages. Each stage opens when people from that group are testing Headland.
+
+## What it does not do yet
+
+- There is nothing to download. Headland is at the planning stage.
+- Speech comes first. Braille output is part of the design, but Headland will not claim braille works until a braille user has tested it.
+- Magnification and other low-vision features are not part of the first release.
+- No computer's firmware speaks today, so installing Headland needs a sighted person once, to change firmware settings.
+- Headland runs only apps written for it. Its own browser, email and document apps will be built one at a time, and until they exist Headland will not replace the computer you use now.
+
+## How it is built
+
+Headland's code is written and reviewed by AI agents, directed by a sighted designer, and tested by a blind expert before every release. No human reviews the code.
+
+We say this plainly because blind people have good reason to distrust assistive technology that nobody has checked. These safeguards stand in for human code review:
+
+- Tests check the exact words Headland speaks, on every change.
+- Anything that touches speech, signing in, updates or remote help is reviewed by a second AI model from a different company.
+- Headland builds on established components for cryptography and signing in, and does not write its own.
+- An independent human security review takes place before any public release.
 
 ## The name
 
 A headland is a point of high land that reaches out into the sea. It does not move, so anyone finding their way along a coast can use it to work out where they are. Headland aims to be that for a computer: the same familiar reference points every time, whoever is helping.
-
-## Status
-
-Headland is at the planning stage. There is nothing to download yet.
 
 ## Contributing
 
