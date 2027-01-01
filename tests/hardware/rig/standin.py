@@ -34,13 +34,20 @@ OTHER_TESTS = {"goes on": "standin/prove-stopping.test", "no startup sound": "te
 
 
 def install(target, folder, audio, real):
-    """The real shell, if there is one, steps aside and is brought back by remove()."""
+    """The real shell, if there is one, steps aside and is brought back by remove().
+
+    Both can be repeated, and both can break off anywhere: the note that the real shell was
+    enabled is written before it is disabled, and deleted only after it is enabled again.
+    """
     if target.run("command -v python3 espeak-ng || true").count(b"\n") < 2:
         raise RigError("the stand-in needs python3 and espeak-ng on the laptop")
-    remove(target)
-    target.root(f"""mkdir -p {PLACE}
-        if systemctl is-enabled -q {real} 2>/dev/null; then echo {real} > {PLACE}/restore; fi
-        systemctl disable --now {real} 2>/dev/null || true""")
+    target.root(f"""systemctl stop {UNIT} 2>/dev/null
+        mkdir -p {PLACE} || exit 1
+        if systemctl is-enabled -q {real} 2>/dev/null; then
+            echo {real} > {PLACE}/restore.new && sync && mv {PLACE}/restore.new {PLACE}/restore || exit 1
+        fi
+        systemctl disable --now {real} 2>/dev/null
+        rm -rf {PLACE}/fault /run/headland-standin""")
     target.root(f"cat > {PLACE}/standin.py", data=(folder / "standin.py").read_bytes())
     unit = (folder / UNIT).read_text().replace("@AUDIO@", audio)
     target.root(f"cat > /etc/systemd/system/{UNIT}; systemctl daemon-reload; systemctl enable {UNIT}",
@@ -49,10 +56,9 @@ def install(target, folder, audio, real):
 
 def remove(target):
     target.root(f"""systemctl disable --now {UNIT} 2>/dev/null
-        real=$(cat {PLACE}/restore 2>/dev/null)
+        if [ -s {PLACE}/restore ]; then systemctl enable --now "$(cat {PLACE}/restore)" && sync || exit 1; fi
         rm -rf {PLACE} /etc/systemd/system/{UNIT} /run/headland-standin
-        systemctl daemon-reload; systemctl reset-failed {UNIT} 2>/dev/null
-        if [ -n "$real" ]; then systemctl enable --now "$real"; fi""")
+        systemctl daemon-reload; systemctl reset-failed {UNIT} 2>/dev/null; true""")
 
 
 def make(target, mistake):

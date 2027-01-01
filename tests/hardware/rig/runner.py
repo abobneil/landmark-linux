@@ -159,6 +159,7 @@ class Runner:
                     break
             time.sleep(0.3)
             clock.check()
+            trace.finish()
         finally:
             recording = recorder.stop() if recorder else None
             if clock:

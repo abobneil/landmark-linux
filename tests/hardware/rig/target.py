@@ -47,7 +47,7 @@ class Target:
 
     def restart_shell(self):
         """Start the shell afresh with an empty trace. Returns the moment it was told to start."""
-        self.root(f"systemctl stop {self.service}; rm -f {self.trace_path}; systemctl reset-failed {self.service} "
+        self.root(f"systemctl stop {self.service}; rm -f {self.trace_path} {self.trace_path}.old; systemctl reset-failed {self.service} "
                   "2>/dev/null; true")
         told = time.monotonic()
         self.root(f"systemctl start {self.service}")
@@ -148,11 +148,29 @@ class Clock:
         self.process.wait(timeout=10)
 
 
+def read_trace(raw):
+    """(events, broken lines). A crash may leave a broken line behind."""
+    events, broken = [], []
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+            event["seq"], event["t_ms"], event["event"]
+            events.append(event)
+        except (ValueError, KeyError, TypeError):
+            broken.append(line.decode(errors="replace"))
+    return events, broken
+
+
 class Trace:
-    """Follows the shell's speech trace while it grows. Times stay on the laptop's clock."""
+    """The shell's speech trace. Times stay on the laptop's clock.
+
+    While a test runs it is followed line by line, to press the next key at the right moment. The
+    judgement uses finish(), which reads it again as a whole: the shell sets a full trace aside
+    under another name, and a follower could miss the last lines of it.
+    """
 
     def __init__(self, target):
-        self.events, self.raw, self.broken = [], b"", []
+        self.target, self.events, self.raw, self.broken = target, [], b"", []
         self.process = subprocess.Popen(
             [*target.ssh, target.name, f"sudo tail -n +1 -F {shlex.quote(target.trace_path)} 2>/dev/null"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
@@ -162,12 +180,16 @@ class Trace:
     def _read(self):
         for line in self.process.stdout:
             self.raw += line
-            try:
-                event = json.loads(line)
-                event["t_ms"], event["event"]
-                self.events.append(event)
-            except (ValueError, KeyError, TypeError):
-                self.broken.append(line.decode(errors="replace").strip())
+            self.events += read_trace(line)[0]
+
+    def finish(self):
+        path = self.target.trace_path
+        self.raw = self.target.root(f"cat {path}.old {path} 2>/dev/null; true")
+        self.events, self.broken = read_trace(self.raw)
+        numbers = [event["seq"] for event in self.events]
+        missing = sum(b - a - 1 for a, b in zip(numbers, numbers[1:]))
+        if numbers != sorted(set(numbers)) or missing > len(self.broken):
+            raise RigError("lines are missing from the speech trace, or are out of order")
 
     def stop(self):
         self.process.terminate()

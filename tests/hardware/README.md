@@ -35,6 +35,7 @@ What you can expect:
 
 - `expect "Settings, 2 of 4"`. These exact words, with the same capitals and punctuation. Each line is one utterance: one thing the shell says in one go. Several lines after one key press mean several utterances in that order.
 - `expect interrupted "Settings, 2 of 4"`. The shell begins to say this, and the next key press cuts it off.
+- `expect failure of "Settings, 2 of 4"`. The shell reports that it could not speak this.
 - `expect a sound`. A sound that is not speech, such as the one at startup.
 - `expect silence for 2 seconds`. Nothing is said for that long.
 
@@ -42,7 +43,7 @@ Add a time limit with `within 300 milliseconds` or `within 2 seconds`. It counts
 
 If a test changes how fast Headland speaks, say so on the next line: `speech is now 220 words a minute`. The sound is compared with speech of that speed.
 
-You never have to say what should not happen. Anything else the shell says, speech that is cut off, a key it does not receive and a sound that nothing explains all fail the test.
+You never have to say what should not happen. Anything else the shell says, speech that is cut off or could not be spoken, a key it does not receive and a sound that nothing explains all fail the test.
 
 ## Running the tests
 
@@ -53,11 +54,11 @@ Copy `local.conf.example` to `local.conf` and fill it in once. Then:
 - `./run --repeat 10` runs them ten times.
 - `./run --keep` keeps the evidence of tests that passed too.
 
-It waits for its turn if someone else is using the laptop. At the end it prints each test with `PASS` or `FAIL`, the reason for each failure with the line of the test, and the delays. `RIG PROBLEM` means that the rig could not do its job, and says nothing about Headland.
+It waits for its turn if someone else is using the laptop. It prints the checksum of the shell it tests, and stops if the shell is replaced during the run. At the end it prints each test with `PASS` or `FAIL`, the reason for each failure with the line of the test, and the delays. `RIG PROBLEM` means that the rig could not do its job, and says nothing about Headland.
 
 The exit code is 0 when everything passed, 1 when a test failed and 2 for a rig problem.
 
-Each run leaves a folder in `results/`, which git ignores. A failed test keeps its speech trace, its sound recording and a picture of the screen there.
+Each run leaves a folder in `results/`, which git ignores. A failed test keeps its speech trace, its sound recording, a picture of the screen and `timeline.json`, which says where in the recording each event of the trace belongs.
 
 ## What is needed
 
@@ -68,11 +69,18 @@ The voice, speed and pitch in the settings have to be the ones the shell uses. `
 
 ## How the sound is proven
 
-eSpeak NG makes the same wave every time for the same words and settings, and HDMI carries it unchanged. The rig therefore asks the laptop's own eSpeak NG for the same words and compares the recording with that wave, a tenth of a second at a time. Silence, a tone, other words, a different speed, clipping, a dropout of a few hundredths of a second and an unexpected sound all fail.
+The rig asks the laptop's own eSpeak NG for the same words at the same speed, and compares the recording with that, a tenth of a second at a time. It compares how loud each band of pitch is from moment to moment, which is what an ear goes by. Comparing the waves themselves does not work: inside a running shell eSpeak NG never makes exactly the same wave twice.
+
+The right words differ from the reference by 1 to 3 decibels in the worst tenth of a second. Words that differ in a single digit differ by 10 or more there. The limit is 6.5.
+
+- Silence, a tone, other words, clipping and a sound that nothing in the trace explains all fail.
+- A wrong speed fails from about 5%, and from about 3% in long texts.
+- A dropout of 15 milliseconds or more inside a loud part is found about 9 times out of 10. Shorter ones, and ones next to a natural pause, are often missed.
+- Speech that is interrupted has to be silent in the recording 150 milliseconds after the key press. The rig presses the key while the old words are loud, so that the silence proves something.
 
 The rig asks the laptop for the time all through a test and trusts the fastest answers, so it can place each event of the trace in the recording to within a few milliseconds.
 
-"Key press to sound" is measured on one clock only, from sending the key into the KVM to the sound arriving from it. It includes the KVM's own delay, so a person at the laptop waits slightly less.
+"Key press to sound" is measured on one clock only, from sending the key into the KVM to the sound arriving from it. It includes the KVM's own delay, so a person at the laptop waits less. Presses that interrupt other words are left out, because there the first sound cannot be told exactly.
 
 ## Checking the rig itself
 
@@ -84,5 +92,5 @@ The rig asks the laptop for the time all through a test and trusts the fastest a
 ## What it does not prove
 
 - The sound is taken from the HDMI port. The laptop's own speakers and headphone socket are not tested.
-- It shows that the words are the right wave, not that they are pleasant or easy to understand. That is for a blind tester to judge.
+- It shows that the sound is that of the right words, not that they are pleasant or easy to understand. That is for a blind tester to judge.
 - The picture on the screen is saved for failed tests but not checked.

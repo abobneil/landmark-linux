@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from rig import keyboard, runner, script, sound  # noqa: E402
+from rig import RigError, keyboard, runner, script, sound, target  # noqa: E402
 
 RATE = 22050
 
@@ -128,6 +128,25 @@ class Words(unittest.TestCase):
         self.assertIn("cancelled", self.judge(["A"], ["A"], queued=1, started=2, cancelled=3))
         self.assertIn("failed", self.judge(["A"], ["A"], queued=1, failed=2))
         self.assertIn("never finished", self.judge(["A"], ["A"], queued=1, started=2))
+
+
+class TraceFile(unittest.TestCase):
+    def finish(self, raw):
+        trace = target.Trace.__new__(target.Trace)
+        trace.target = mock.Mock(trace_path="/t", root=lambda _: raw)
+        trace.finish()
+        return trace
+
+    def lines(self, *numbers):
+        return b"".join(b'{"seq":%d,"t_ms":1,"event":"key","key":"a"}\n' % n for n in numbers)
+
+    def test_a_broken_line_is_skipped_and_counted(self):
+        trace = self.finish(self.lines(1) + b'{"seq":2,"t_m\n' + self.lines(3))
+        self.assertEqual((len(trace.events), len(trace.broken)), (2, 1))
+
+    def test_a_lost_line_is_noticed(self):
+        with self.assertRaisesRegex(RigError, "missing"):
+            self.finish(self.lines(1, 2, 4))
 
 
 class Scripts(unittest.TestCase):
