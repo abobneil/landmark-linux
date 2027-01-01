@@ -1,0 +1,7 @@
+Test: A key press during the startup sound is answered at once
+
+restart Headland
+expect unspoken "Headland. Launcher. Notes, 1 of 4."
+expect interrupted sound within 3 seconds
+press Down
+expect "Settings, 2 of 4" within the key to sound limit

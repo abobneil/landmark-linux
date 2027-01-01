@@ -140,6 +140,13 @@ class Words(unittest.TestCase):
         self.assertIn("never started", self.interrupt(queued=1, cancelled=3.01))
         self.assertIn("not interrupted", self.interrupt(queued=1, started=1.1, finished=2))
 
+    def test_unspoken_words_are_dropped_before_they_begin(self):
+        group = runner.Group(script.Step(1, "restart shell"), [script.Step(2, "expect", "A", unspoken=True)])
+        for times, right in (({"queued": 1, "cancelled": 2}, True), ({"queued": 1}, False),
+                             ({"queued": 1, "started": 1.5, "cancelled": 2}, False)):
+            group.utterances = [runner.Utterance(1, "A", times)]
+            self.assertEqual(not runner.word_problems(group), right)
+
 
 class Startup(unittest.TestCase):
     """The startup sound in front of the words, judged from a made-up recording."""
@@ -194,6 +201,13 @@ class KeyToSound(unittest.TestCase):
     def test_too_few_presses_or_too_close_is_no_pass(self):
         self.assertIn("only 19", self.judge(20, count=19))
         self.assertIn("too close", self.judge(49.5))
+
+    def test_a_single_press(self):
+        def problem(own, doubt=0):
+            return runner.judge_press(own / 1000 + self.bench.total, self.bench, doubt)[0]
+        self.assertEqual(problem(38, 0.01), "")
+        self.assertIn("too close", problem(42, 0.01))
+        self.assertIn("too slow", problem(172))
 
     def test_an_impossible_bench_delay_is_a_rig_problem(self):
         with self.assertRaisesRegex(RigError, "measured wrongly"):
@@ -299,7 +313,7 @@ class Whole(unittest.TestCase):
 
     def test_a_test_that_stops_early_never_passes(self):
         made = runner.Runner(None, None, {"HEADLAND_KVM_AUDIO": "", "HEADLAND_KVM_VIDEO": ""})
-        made.target = mock.Mock(restart_shell=lambda: 1.0)
+        made.target = mock.Mock(restart_shell=lambda wait: 1.0)
         made._pace = lambda *_: False
         made._judge = lambda *_: None
         test = script.parse('Test: x\nrestart Headland\nexpect "A"\npress Down\nexpect "B"')

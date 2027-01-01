@@ -15,6 +15,7 @@ RESTART_LIMIT = 5.0
 GRACE = 2.0          # how much longer to wait, so that "too slow" can be told from "missing"
 SETTLE = 0.4         # quiet time after the last expected speech, in which an extra one shows up
 BEFORE, AFTER = 0.05, 0.7   # the sound begins this much around the moment the trace says it started
+INTO_SOUND = 0.1     # how far into a sound the key is pressed that interrupts it
 STOPS = 0.15         # interrupted speech has to be silent this long after the key press
 SIGNAL = 0.6          # a sound that is not speech is no longer than this
 
@@ -117,6 +118,9 @@ def word_problems(group, until=float("inf")):
                                                              "failed: the shell could not speak it")))
         elif step.failed:
             continue
+        elif step.unspoken:
+            if "started" in times or "cancelled" not in times:
+                problems.append((step.line, f'"{item.text}" should have been dropped before it began'))
         elif step.interrupted and "cancelled" not in times:
             problems.append((step.line, f'"{item.text}" was not interrupted'))
         elif step.interrupted and "started" not in times:
@@ -143,7 +147,7 @@ class Runner:
         groups = group_steps(test.steps)
         origin = None
         self.speed = None  # words a minute, once a test has changed it
-        if test.steps[-1].kind == "key to sound" and not self.bench:
+        if any(s.kind == "key to sound" or s.key_limit for s in test.steps) and not self.bench:
             self.bench = delay.measure(self.target, self.keyboard, self.settings)
         self._prepare_references(test.steps)  # now, so that the laptop is idle while it is listened to
         try:
@@ -161,7 +165,8 @@ class Runner:
                 boot_note = ""
             for group in groups:
                 if group.action.kind == "restart shell":
-                    group.began = group.at = self.target.restart_shell()
+                    cut = any(s.kind == "sound" and s.interrupted for s in group.expected)
+                    group.began = group.at = self.target.restart_shell(wait=not cut)
                     if trace:
                         raise RigError("a test can restart Headland only as its first step")
                     trace = Trace(self.target)
@@ -169,7 +174,7 @@ class Runner:
                     group.began, group.at = self.keyboard.press(group.action.text)
                 elif group.action.kind == "type":
                     group.began, group.at = self.keyboard.type(group.action.text)
-                if not self._pace(group, trace, clock):
+                if not self._pace(group, trace, clock, recorder):
                     break
             time.sleep(0.3)
             clock.check()
@@ -205,7 +210,7 @@ class Runner:
         for step in steps:
             if step.kind == "rate":
                 rate = int(step.text)
-            elif step.kind == "expect" and not step.failed:
+            elif step.kind == "expect" and not step.failed and not step.unspoken:
                 self.target.reference(step.text, rate)
 
     def _wait_for_keyboard(self):
@@ -215,10 +220,13 @@ class Runner:
                 raise RigError("the laptop does not see the KVM's keyboard after restarting")
             time.sleep(0.3)
 
-    def _pace(self, group, trace, clock):
+    def _pace(self, group, trace, clock, recorder):
         """Wait until the expected speech is over. False when it went wrong, so the test can stop."""
         wanted = [s for s in group.expected if s.kind == "expect"]
         self.speed = next((int(s.text) for s in group.expected if s.kind == "rate"), self.speed)
+        for step in group.expected:
+            if step.kind == "sound" and step.interrupted:
+                return self._into_sound(recorder, group.at, step.limit or LIMIT)
         quiet = max([SETTLE] + [s.limit for s in group.expected if s.kind == "silence"])
         base = RESTART_LIMIT if group.action.kind.startswith("restart") else LIMIT
         deadline = max(group.at, time.monotonic()) + max([base] + [s.limit for s in wanted if s.limit]) + GRACE
@@ -252,6 +260,17 @@ class Runner:
                 return True
         time.sleep(quiet)
         return len(said()) == len(wanted)
+
+    def _into_sound(self, recorder, since, limit):
+        """Wait until the sound that the next key interrupts has begun. False when none came."""
+        while (begun := recorder.first_sound(since, sound.TOO_QUIET)) is None:
+            if time.monotonic() > since + limit + GRACE:
+                return False
+            time.sleep(0.005)
+        if time.monotonic() > begun + INTO_SOUND:
+            raise RigError("the sound was noticed too late to press a key in the middle of it")
+        time.sleep(max(0.0, begun + INTO_SOUND - time.monotonic()))
+        return True
 
     def _judge(self, result, groups, trace, recording, clock, origin):
         def fail(line, text):
@@ -338,7 +357,7 @@ class Runner:
                 limit = step.limit or base
                 if step.kind == "sound":
                     following = next((u.times["started"] for u in group.utterances if "started" in u.times), None)
-                    end = position(following) if following else len(heard)
+                    end = position(following or min(group.until, recording.time_of(len(recording.data) // capture.FRAME)))
                     begin = max(previous_end, position(group.at))
                     found = sound.sounds(heard[begin:end])
                     if not found:
@@ -349,7 +368,10 @@ class Runner:
                     if max(map(abs, heard[a:b])) < sound.TOO_QUIET:
                         fail(step.line, "the sound here is far too quiet")
                         return
-                    explained.append((a, b))
+                    if step.interrupted:  # it may go on for a while after the key press
+                        explained.append((a, a + int(SIGNAL * sound.RATE)))
+                    else:
+                        explained.append((a, b))
                     previous_end = b
                     late = moment_of(a) - group.at
                     result.notes.append(f"first sound after {late:.2f} s")
@@ -359,7 +381,7 @@ class Runner:
                 if step.kind != "expect":
                     continue
                 item = next(spoken)
-                if step.failed:
+                if step.failed or step.unspoken:
                     continue
                 started = item.times["started"]
                 stopped = position(item.times["cancelled"]) if step.interrupted else None
@@ -390,7 +412,14 @@ class Runner:
                 if match.end - match.start > 2 * sound.RATE:  # shorter ones cannot be measured well
                     result.speeds.append(match.speed)
                 delay = begin - reference_time
-                if first_sound and group.action.kind == "press" and match.alone:
+                if step.key_limit:
+                    # Right after another sound the beginning is known only from the bands.
+                    exact = delay if match.alone else moment_of(match.near) - reference_time
+                    problem, summary = judge_press(exact, self.bench, 0 if match.alone else 0.01)
+                    result.notes.append(summary)
+                    if problem:
+                        fail(step.line, f'"{item.text}": {problem}')
+                elif first_sound and group.action.kind == "press" and match.alone:
                     result.delays.append(delay)
                     result.key_delays.append(group.keys[-1][0] - group.at)
                     result.trace_delays.append(started - group.keys[-1][0])
@@ -409,6 +438,17 @@ class Runner:
             if b - a - covered > sound.RATE // 20:
                 fail(groups[-1].action.line, f"a sound that nothing in the trace explains, {(b - a) / sound.RATE:.2f} s "
                                              f"long, {(moment_of(a) - groups[0].at):.2f} s into the test")
+
+
+def judge_press(delay, bench, doubt):
+    """(problem or "", summary) for a single key press, measured through the bench."""
+    own, limit, doubt = delay - bench.total, limits.KEY_TO_SOUND, doubt + bench.doubt
+    summary = f"key to sound in the shell itself: {own * 1000:.0f} ms, exact to {doubt * 1000:.0f} ms"
+    if own > limit:
+        return f"too slow: key to sound takes {own * 1000:.0f} ms, the limit is {limit * 1000:.0f} ms", summary
+    if own + doubt > limit:
+        return f"key to sound takes {own * 1000:.0f} ms, too close to the limit to be sure", summary
+    return "", summary
 
 
 def judge_key_to_sound(delays, bench):

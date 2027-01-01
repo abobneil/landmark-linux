@@ -34,9 +34,12 @@ What you can expect:
 
 - `expect "Settings, 2 of 4"`. These exact words, with the same capitals and punctuation. Each line is one utterance: one thing the shell says in one go. Several lines after one key press mean several utterances in that order.
 - `expect interrupted "Settings, 2 of 4"`. The shell begins to say this, and the next key press cuts it off.
+- `expect interrupted sound`. The same for the startup sound. The next key press comes a tenth of a second into it.
+- `expect unspoken "Settings, 2 of 4"`. The shell means to say this, but a key press comes before it begins. This line goes before `expect interrupted sound`.
 - `expect failure of "Settings, 2 of 4"`. The shell reports that it could not speak this.
 - `expect a sound`. A sound that is not speech, such as the one at startup.
 - `expect silence for 2 seconds`. Nothing is said for that long.
+- `expect "Settings, 2 of 4" within the key to sound limit`. The limit for this one key press is the one in `rig/limits.py`.
 - `expect key to sound within the limit`. This is the last step of a test with at least 20 key presses. It judges the delays of all of them together, against the limit in `rig/limits.py`.
 
 Add a time limit with `within 300 milliseconds` or `within 2 seconds`. It counts from the key press to the moment the sound is heard, and for a second utterance from the end of the first. Without one, the limit is half a second after a key press and five seconds after a restart.

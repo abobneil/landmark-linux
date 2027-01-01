@@ -17,6 +17,8 @@ class Step:
     limit: float | None = None
     interrupted: bool = False
     failed: bool = False
+    unspoken: bool = False
+    key_limit: bool = False  # the limit is the one for key to sound
 
 
 @dataclass
@@ -42,6 +44,10 @@ PATTERNS = [
     (r"press (.+)", lambda m: ("press", {"text": m[1]})),
     (rf"type {QUOTED}", lambda m: ("type", {"text": m[1]})),
     (r"expect key to sound within the limit", lambda m: ("key to sound", {})),
+    (rf"expect interrupted sound{WITHIN}",
+     lambda m: ("sound", {"limit": seconds(m[1], m[2]), "interrupted": True})),
+    (rf"expect unspoken {QUOTED}", lambda m: ("expect", {"text": m[1], "unspoken": True})),
+    (rf"expect {QUOTED} within the key to sound limit", lambda m: ("expect", {"text": m[1], "key_limit": True})),
     (rf"expect a sound{WITHIN}", lambda m: ("sound", {"limit": seconds(m[1], m[2])})),
     (rf"expect silence for {TIME}", lambda m: ("silence", {"limit": seconds(m[1], m[2])})),
     (rf"expect interrupted {QUOTED}{WITHIN}",

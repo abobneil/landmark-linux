@@ -1,4 +1,5 @@
 """What the KVM sees and hears: the laptop's screen and sound, as they leave its HDMI port."""
+import array
 import subprocess
 import threading
 import time
@@ -59,6 +60,16 @@ class Recorder:
             self.process.wait()
             if not self.stopping:
                 time.sleep(0.2)
+
+    def first_sound(self, since, level):
+        """When the first sound after the moment `since` was heard, or None. For use while recording."""
+        arrivals = list(self.arrivals)
+        so_far = Recording(bytes(self.data), arrivals)
+        first = so_far.sample_at(since)
+        samples = array.array("h", so_far.data[first * FRAME:arrivals[-1][0] * FRAME])
+        if max(samples, default=0) < level:
+            return None
+        return so_far.time_of(first + next(i for i, s in enumerate(samples) if s >= level) // 2)
 
     def stop(self):
         self.stopping = True

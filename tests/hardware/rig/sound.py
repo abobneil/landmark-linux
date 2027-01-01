@@ -96,6 +96,7 @@ class Match:
     start: int = 0           # first and last audible sample of the words, at RATE
     end: int = 0
     onset: int = 0           # the first sample that is not silence; a soft sound is audible only later
+    near: int = 0            # where the words begin by their bands, to about 10 ms, whatever came before
     alone: bool = True       # silence came before it, so that `start` and `onset` are exact
     difference: float = 0.0  # from the reference in dB, in the piece that fits worst
     speed: float = 0.0       # how much slower than the reference it played: 0.002 is 0.2%
@@ -199,7 +200,7 @@ def compare(heard, source, rate, earliest, latest, over=None, stopped=None):
     length = len(reference) + lag * HOP if stopped is None else stopped - start
     before = heard[max(0, start - RATE // 50):start - RATE // 200]
     alone = max(map(abs, before), default=0) < AUDIBLE
-    return Match("", start, start + length, start - lead, alone, worst, speed)
+    return Match("", start, start + length, start - lead, earliest + begin * HOP, alone, worst, speed)
 
 
 def _onset(heard, near, threshold):

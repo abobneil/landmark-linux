@@ -51,12 +51,15 @@ class Target:
     def disconnect(self):
         subprocess.run([*self.ssh, "-O", "exit", self.name], capture_output=True)
 
-    def restart_shell(self):
-        """Start the shell afresh with an empty trace. Returns the moment it was told to start."""
+    def restart_shell(self, wait=True):
+        """Start the shell afresh with an empty trace. Returns the moment it was told to start.
+
+        With `wait` it returns only when the shell says that it is ready.
+        """
         self.root(f"systemctl stop {self.service}; rm -f {self.trace_path} {self.trace_path}.old; systemctl reset-failed {self.service} "
                   "2>/dev/null; true")
         told = time.monotonic()
-        self.root(f"systemctl start {self.service}")
+        self.root(f"systemctl start {'' if wait else '--no-block '}{self.service}")
         return told
 
     def reboot(self, timeout=150):
