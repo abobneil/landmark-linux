@@ -9,22 +9,21 @@ mod console;
 mod systemd;
 
 use std::env;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::exit;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use headland_shell::keys::Keyboard;
 use headland_shell::launcher::Launcher;
-use headland_shell::picture::Picture;
-use headland_shell::session::{Effect, Session};
-use headland_shell::spoken;
+use headland_shell::saved::Saved;
+use headland_shell::session::Session;
+use headland_shell::shell::{Event, Shell};
 use headland_speech::alsa::AlsaSound;
 use headland_speech::espeak::Espeak;
-use headland_speech::{Speaker, Trace, tones};
+use headland_speech::{Health, Speaker, Trace, tones};
 
-use console::{Input, Screen};
+use console::Console;
 
 const VOICE: &str = "en-us";
 
@@ -34,112 +33,55 @@ const SHUT_DOWN: i32 = 10;
 
 fn main() {
     let device = env::var("HEADLAND_AUDIO_DEVICE").unwrap_or_else(|_| "default".into());
+    let (events, inbox) = channel();
+    let sound_events = events.clone();
     let speaker = Speaker::start(
         || Espeak::load(VOICE).expect("no voice"),
         AlsaSound::new(&device),
         tones::start(),
         open_trace(),
+        move || {
+            let _ = sound_events.send(Event::SoundReturned);
+        },
     );
-    console::take_over().expect("no text console on standard input");
-    run(speaker, Screen::start());
-}
-
-fn run(speaker: Speaker, screen: Screen) {
-    let mut shell = Shell {
-        session: Session::new(Box::new(Launcher)),
-        keyboard: Keyboard::default(),
-        speaker,
-        screen,
-        saved: Saved::new(),
-    };
-    let greeting = match shell.saved.take() {
-        Some(position) => {
-            shell.session.restore(&position);
-            shell.session.greeting_after_failure()
-        }
-        None => shell.session.greeting(),
-    };
-    shell.say(&greeting);
-
-    let (send, inputs) = channel();
+    let console = Console::take_over().expect("no text console on standard input");
+    let number = console.number();
+    let in_front = console.is_in_front();
+    let session = Session::new(Box::new(Launcher), number);
     thread::spawn(move || {
-        let error = console::read_input(send, |input| input).unwrap_err();
+        let error = console::read_input(number, in_front, &events).unwrap_err();
         // Without keys the shell is of no use. A new start may find them again.
         eprintln!("lost the keyboard: {error}");
         exit(1);
     });
-    systemd::notify("READY=1");
+    let folder = env::var_os("RUNTIME_DIRECTORY");
+    let saved = Saved::new(folder.as_deref().map(Path::new));
+    let mut shell = Shell::start(session, speaker, console, saved, in_front);
+
     let started = Instant::now();
     loop {
-        match inputs.recv_timeout(Duration::from_secs(1)) {
-            Ok(input) => shell.take(input),
+        match inbox.recv_timeout(Duration::from_millis(500)) {
+            Ok(event) => {
+                if shell.take(event).is_break() {
+                    exit(SHUT_DOWN);
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => exit(1),
         }
-        // If this or the speech thread hangs, systemd starts the shell again.
-        if shell.speaker.is_alive() {
-            systemd::notify("WATCHDOG=1");
+        // Without these messages systemd starts the shell again: at first
+        // after TimeoutStartSec, later after WatchdogSec.
+        match shell.speaker().health() {
+            Health::Working => systemd::notify("READY=1\nWATCHDOG=1\nSTATUS=Speaking"),
+            Health::NoDevice => {
+                systemd::notify("READY=1\nWATCHDOG=1\nSTATUS=Silent: waiting for a sound device");
+            }
+            Health::Failing => systemd::notify("STATUS=Silent: the voice or sound is failing"),
         }
         // The place has proved safe to come back to, even if no key was pressed.
         if started.elapsed() > Duration::from_secs(10) {
-            shell.saved.keep(&shell.session.save());
+            shell.keep_position();
         }
-    }
-}
-
-struct Shell {
-    session: Session,
-    keyboard: Keyboard,
-    speaker: Speaker,
-    screen: Screen,
-    saved: Saved,
-}
-
-impl Shell {
-    fn take(&mut self, input: Input) {
-        let (code, down) = match input {
-            Input::Key { code, down } => (code, down),
-            Input::Returned => {
-                self.keyboard.release_all();
-                self.speaker.stop();
-                let words = self.session.where_am_i();
-                self.say(&words);
-                return;
-            }
-        };
-        let Some(press) = self.keyboard.change(code, down) else {
-            return;
-        };
-        // No place takes a secret yet. Once one does, its keys must not be traced.
-        self.speaker.trace().key(&press.name());
-        self.speaker.stop();
-        let reaction = self.session.press(&press);
-        if let Some(words) = reaction.say {
-            self.say(&words);
-        }
-        match reaction.effect {
-            None => self.saved.keep(&self.session.save()),
-            Some(Effect::Console(number)) => {
-                if let Err(error) = console::show(number) {
-                    eprintln!("cannot show console {number}: {error}");
-                }
-                self.keyboard.release_all();
-            }
-            Some(Effect::ShutDown) => {
-                self.speaker.wait(Duration::from_secs(5));
-                exit(SHUT_DOWN);
-            }
-        }
-    }
-
-    /// Speaks first, then draws.
-    fn say(&mut self, words: &str) {
-        self.speaker.say(words, self.session.rate());
-        let place = self.session.place();
-        let cursor = self.session.cursor();
-        let hints = spoken::hints(&place, cursor, self.session.can_go_back());
-        self.screen
-            .show(Picture::new(&place, cursor, &hints, words));
     }
 }
 
@@ -152,40 +94,4 @@ fn open_trace() -> Trace {
         eprintln!("no speech trace in {}: {error}", path.display());
         Trace::off()
     })
-}
-
-/// The position to come back to if the shell fails. systemd keeps the file
-/// over a failure and removes it when the shell ends normally.
-struct Saved {
-    path: Option<PathBuf>,
-    last: String,
-}
-
-impl Saved {
-    fn new() -> Self {
-        Self {
-            path: env::var_os("RUNTIME_DIRECTORY").map(|dir| Path::new(&dir).join("position")),
-            last: String::new(),
-        }
-    }
-
-    /// The position before a failure, or nothing after a normal start. Taking
-    /// it empties the file until `keep`: if going back there is what fails, the
-    /// next start is at the launcher.
-    fn take(&mut self) -> Option<String> {
-        let path = self.path.as_ref()?;
-        let position = std::fs::read_to_string(path).ok();
-        let _ = std::fs::write(path, "");
-        position
-    }
-
-    fn keep(&mut self, position: &str) {
-        if position == self.last {
-            return;
-        }
-        if let Some(path) = &self.path {
-            let _ = std::fs::write(path, position);
-        }
-        self.last = position.into();
-    }
 }

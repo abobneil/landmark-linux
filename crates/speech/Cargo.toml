@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# A voice and a sound device for tests, which make no sound.
+testing = []
+
 [dependencies]
 alsa = "0.12"
 libc.workspace = true

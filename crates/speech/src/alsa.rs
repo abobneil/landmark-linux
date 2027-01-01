@@ -5,18 +5,50 @@ use alsa::hctl::HCtl;
 use alsa::pcm::{Access, Format, HwParams, PCM};
 use alsa::{Direction, Output, ValueOr};
 
-use crate::{SAMPLE_RATE, Sound};
+use crate::{NoSound, SAMPLE_RATE, Sound};
 
 /// How much sound waits in the device. This is the smallest part of the delay
 /// between a key and its words that we choose ourselves.
 const BUFFER_MICROSECONDS: u32 = 20_000;
 const PERIOD_MICROSECONDS: u32 = 5_000;
 
+/// An HDMI screen swallows the first moment of sound after it was silent. It
+/// gets silence to swallow, so that no word is lost.
+const LEAD_IN_MILLISECONDS: u32 = 150;
+
+/// How many writes go by between two looks at the screen: about 100 ms.
+const WRITES_BETWEEN_LOOKS: u32 = 20;
+
 pub struct AlsaSound {
     name: String,
-    device: Option<PCM>,
-    /// So that a missing device is reported once, not a hundred times a second.
+    open: Option<Open>,
+    /// So that a problem is reported once, not a hundred times a second.
     last_problem: String,
+}
+
+struct Open {
+    device: PCM,
+    screen: Option<Screen>,
+    writes: u32,
+}
+
+/// What can be wrong with the device, for the log and for the speaker.
+struct Problem {
+    kind: NoSound,
+    text: String,
+}
+
+impl From<alsa::Error> for Problem {
+    fn from(error: alsa::Error) -> Self {
+        let kind = match error.errno() {
+            libc::ENOENT | libc::ENODEV | libc::ENXIO => NoSound::Absent,
+            _ => NoSound::Broken,
+        };
+        Self {
+            kind,
+            text: error.to_string(),
+        }
+    }
 }
 
 impl AlsaSound {
@@ -25,18 +57,27 @@ impl AlsaSound {
     pub fn new(name: &str) -> Self {
         Self {
             name: name.into(),
-            device: None,
+            open: None,
             last_problem: String::new(),
         }
     }
 
-    fn open(&self) -> Result<PCM, String> {
-        let device = self.find().map_err(|error| error.to_string())?;
-        if !has_listener(&device).unwrap_or(true) {
-            return Err("waiting for the screen that plays its sound".into());
+    fn open(&self) -> Result<Open, Problem> {
+        let device = self.find()?;
+        let screen = Screen::of(&device)?;
+        if let Some(screen) = &screen {
+            screen.must_be_on()?;
         }
-        self.prepare(&device).map_err(|error| error.to_string())?;
-        Ok(device)
+        self.prepare(&device)?;
+        if screen.is_some() {
+            let silence = vec![0; (SAMPLE_RATE * LEAD_IN_MILLISECONDS / 1000) as usize];
+            self.write_all(&device, &silence)?;
+        }
+        Ok(Open {
+            device,
+            screen,
+            writes: 0,
+        })
     }
 
     fn find(&self) -> alsa::Result<PCM> {
@@ -68,67 +109,102 @@ impl AlsaSound {
         Ok(())
     }
 
-    fn try_write(&mut self, samples: &[i16]) -> Result<(), String> {
-        if self.device.is_none() {
-            self.device = Some(self.open()?);
-        }
-        let device = self.device.as_ref().expect("opened above");
-        let output = device.io_i16().map_err(|error| error.to_string())?;
-        let mut left = samples;
-        while !left.is_empty() {
-            match output.writei(left) {
-                Ok(count) => left = &left[count..],
-                // The device ran dry or slept. Carry on where we were.
-                Err(error) => {
-                    eprintln!("sound device {} was interrupted: {error}", self.name);
-                    device
-                        .try_recover(error, true)
-                        .map_err(|error| error.to_string())?;
+    fn write_all(&self, device: &PCM, mut samples: &[i16]) -> Result<(), Problem> {
+        let output = device.io_i16()?;
+        while !samples.is_empty() {
+            match output.writei(samples) {
+                Ok(count) => samples = &samples[count..],
+                // The device ran dry. All it had was heard, so there is a gap,
+                // but nothing is missing. Carry on where we were.
+                Err(error) if error.errno() == libc::EPIPE => {
+                    eprintln!("sound device {} ran dry", self.name);
+                    device.prepare()?;
                 }
+                Err(error) => return Err(error.into()),
             }
         }
         Ok(())
     }
+
+    fn try_write(&mut self, samples: &[i16]) -> Result<(), Problem> {
+        let mut open = match self.open.take() {
+            Some(open) => open,
+            None => self.open()?,
+        };
+        open.writes += 1;
+        if open.writes % WRITES_BETWEEN_LOOKS == 0
+            && let Some(screen) = &open.screen
+        {
+            screen.must_be_on()?;
+        }
+        self.write_all(&open.device, samples)?;
+        // Only now: after any problem the device is closed and starts afresh.
+        self.open = Some(open);
+        Ok(())
+    }
 }
 
-/// Whether anyone can hear the device. HDMI takes sound as soon as the sound
-/// card is there, but at startup the screen may be switched on seconds later,
-/// and everything played before that is lost. The control "ELD" holds what the
-/// screen says about its speakers, and is empty until it is on. Other devices
-/// have no such control.
-fn has_listener(device: &PCM) -> alsa::Result<bool> {
-    let info = device.info()?;
-    let controls = HCtl::new(&format!("hw:{}", info.get_card()), false)?;
-    controls.load()?;
-    let mut id = ElemId::new(ElemIface::PCM);
-    id.set_device(info.get_device());
-    id.set_name(c"ELD");
-    match controls.find_elem(&id) {
-        Some(screen) => Ok(screen.info()?.get_count() > 0),
-        None => Ok(true),
+/// The screen behind an HDMI device. HDMI takes sound whether or not anyone
+/// can hear it: at startup the screen may be switched on seconds after the
+/// sound card is there, and it can go off at any time. The control "ELD" holds
+/// what the screen says about its speakers, and is empty while it is off.
+struct Screen {
+    controls: HCtl,
+    id: ElemId,
+}
+
+impl Screen {
+    /// Devices that are not HDMI have no such control.
+    fn of(device: &PCM) -> alsa::Result<Option<Self>> {
+        let info = device.info()?;
+        let controls = HCtl::new(&format!("hw:{}", info.get_card()), false)?;
+        controls.load()?;
+        let mut id = ElemId::new(ElemIface::PCM);
+        id.set_device(info.get_device());
+        id.set_name(c"ELD");
+        let found = controls.find_elem(&id).is_some();
+        Ok(found.then_some(Self { controls, id }))
+    }
+
+    fn must_be_on(&self) -> Result<(), Problem> {
+        let size = match self.controls.find_elem(&self.id) {
+            Some(control) => control.info()?.get_count(),
+            None => 0,
+        };
+        if size > 0 {
+            return Ok(());
+        }
+        Err(Problem {
+            kind: NoSound::Absent,
+            text: "the screen that plays its sound is off".into(),
+        })
     }
 }
 
 impl Sound for AlsaSound {
-    fn write(&mut self, samples: &[i16]) -> Result<(), String> {
-        let result = self.try_write(samples);
-        if let Err(problem) = &result {
-            // Start afresh: the device may have been unplugged.
-            self.device = None;
-            if *problem != self.last_problem {
-                eprintln!("sound device {}: {problem}", self.name);
-                self.last_problem.clone_from(problem);
+    fn write(&mut self, samples: &[i16]) -> Result<(), NoSound> {
+        match self.try_write(samples) {
+            Ok(()) => {
+                self.last_problem.clear();
+                Ok(())
             }
-        } else {
-            self.last_problem.clear();
+            Err(problem) => {
+                if problem.text != self.last_problem {
+                    eprintln!("sound device {}: {}", self.name, problem.text);
+                    self.last_problem = problem.text;
+                }
+                Err(problem.kind)
+            }
         }
-        result
     }
 
-    fn delay(&self) -> usize {
-        self.device
-            .as_ref()
-            .and_then(|device| device.delay().ok())
-            .map_or(0, |samples| samples.max(0) as usize)
+    fn waiting(&self) -> Result<usize, NoSound> {
+        let open = self.open.as_ref().ok_or(NoSound::Absent)?;
+        match open.device.delay() {
+            Ok(samples) => Ok(samples.max(0) as usize),
+            // Ran dry: everything was played.
+            Err(error) if error.errno() == libc::EPIPE => Ok(0),
+            Err(error) => Err(Problem::from(error).kind),
+        }
     }
 }

@@ -49,9 +49,9 @@ Changes to the documents in this repository are welcome as pull requests.
 
 ## Building and testing the shell
 
-The shell is written in Rust and runs on Debian 13. On Debian 13 you need `gcc`, `pkgconf`, `libasound2-dev` and `libespeak-ng-dev`, and Rust from [rustup](https://rustup.rs). On another system with `apt` and `bubblewrap`, put `tools/debian-13.sh` in front of each `cargo` command, and it will fetch what is missing into `/var/tmp`.
+The shell is written in Rust and runs on Debian 13. On Debian 13 you need `gcc`, `pkgconf`, `libasound2-dev` and `libespeak-ng-dev`, and Rust from [rustup](https://rustup.rs). On another system with `apt` and `bubblewrap`, put `tools/debian-13.sh` in front of each `cargo` command, and it will fetch what is missing into `~/.cache/headland-build`.
 
-- `cargo test` runs all tests. They need no sound hardware. The tests in `crates/shell/tests/spoken_words.rs` press keys and check the exact words that are spoken. A change to what a person hears belongs in those tests.
+- `cargo test` runs all tests. They need no sound hardware. The tests in `crates/shell/tests/spoken_words.rs` press keys and check the exact words that the shell hands to the voice. A change to what a person hears belongs in those tests. They cannot show that a loudspeaker played the words; only a test on a real computer can.
 - `cargo fmt --check` and `cargo clippy --all-targets` must pass too.
 - `HEADLAND_TARGET=user@computer tools/install.sh` builds the shell and installs it on a Debian 13 computer over SSH. That computer then starts straight into Headland, so use one that is meant for testing. The top of the script lists the settings and how to remove the shell again.
 

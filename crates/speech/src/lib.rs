@@ -2,13 +2,15 @@
 
 pub mod alsa;
 pub mod espeak;
+#[cfg(any(test, feature = "testing"))]
+pub mod fake;
 pub mod speaker;
 pub mod tones;
 pub mod trace;
 
 use std::ops::ControlFlow;
 
-pub use speaker::Speaker;
+pub use speaker::{Health, Speaker};
 pub use trace::{SpeechEvent, Trace};
 
 /// Samples a second, in one channel, everywhere between voice and device.
@@ -17,22 +19,32 @@ pub const SAMPLE_RATE: u32 = 22_050;
 /// Turns words into sound. Implement this to replace the voice.
 pub trait Voice: Send {
     /// Hands over the sound of `text` piece by piece, as early as it can, and
-    /// stops as soon as `out` answers `Break`.
+    /// stops as soon as `out` answers `Break`. Being stopped is not an error.
     fn speak(
         &mut self,
         text: &str,
         words_per_minute: u32,
         out: &mut dyn FnMut(&[i16]) -> ControlFlow<()>,
-    );
+    ) -> Result<(), String>;
+}
+
+/// Why no sound can be played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoSound {
+    /// There is nothing to play on: no such device yet, unplugged, or an HDMI
+    /// screen that is off. All one can do is wait for it.
+    Absent,
+    /// The device is there and does not work.
+    Broken,
 }
 
 /// Plays samples. Implement this to replace the sound device.
 pub trait Sound: Send {
     /// Plays the samples after those already given. Waits while the device has
-    /// enough to play. An error means they were not taken and that the caller
-    /// should try again soon: the device may be missing or not ready.
-    fn write(&mut self, samples: &[i16]) -> Result<(), String>;
+    /// enough to play. After an error the samples in the device are lost, and
+    /// the next call tries to open it again.
+    fn write(&mut self, samples: &[i16]) -> Result<(), NoSound>;
 
-    /// How many samples can be waiting inside the device.
-    fn delay(&self) -> usize;
+    /// How many of the samples already given have not been played yet.
+    fn waiting(&self) -> Result<usize, NoSound>;
 }

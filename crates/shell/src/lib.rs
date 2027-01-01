@@ -3,5 +3,7 @@
 pub mod keys;
 pub mod launcher;
 pub mod picture;
+pub mod saved;
 pub mod session;
+pub mod shell;
 pub mod spoken;

@@ -59,15 +59,19 @@ impl Picture {
     }
 
     /// Lays the picture out in exactly `height` rows. When there is too little
-    /// room, the keys go first, then things far from the current one. The
-    /// caption and the current thing stay.
+    /// room, the keys go first, then things far from the current one. The name,
+    /// the current thing and the caption stay. A caption that needs the whole
+    /// screen still loses its end: about 300 letters fit on the smallest
+    /// console in use, 40 by 12.
     pub fn rows(&self, width: usize, height: usize) -> Vec<Row> {
         let plain = |text: String| Row {
             text,
             style: Style::Plain,
         };
         let mut caption = wrap(&self.caption, width, "");
-        caption.truncate(height.saturating_sub(4).max(1));
+        caption.truncate(height.saturating_sub(3).max(1));
+        // The name, perhaps a blank row, and the rule above the caption.
+        let blank = usize::from(height > caption.len() + 3);
 
         let mut things = Vec::new();
         let mut current = 0..0;
@@ -89,8 +93,7 @@ impl Picture {
             }
         }
 
-        // The name and a blank row above, a rule above the caption.
-        let room = height.saturating_sub(3 + caption.len());
+        let room = height.saturating_sub(2 + blank + caption.len());
         let hints = wrap(&self.hints, width, "");
         let show_hints = things.len() + 1 + hints.len() <= room;
         if things.len() > room {
@@ -98,7 +101,8 @@ impl Picture {
             things = things.into_iter().skip(first).take(room).collect();
         }
 
-        let mut rows = vec![plain(self.name.clone()), plain(String::new())];
+        let mut rows = vec![plain(self.name.clone())];
+        rows.resize(1 + blank, plain(String::new()));
         rows.append(&mut things);
         let hint_rows = if show_hints { hints.len() } else { 0 };
         let above_caption = height.saturating_sub(caption.len() + 1);
@@ -115,22 +119,27 @@ impl Picture {
             style: Style::Caption,
         }));
         for row in &mut rows {
-            row.text = row.text.chars().take(width).collect();
+            // No text may take over the display, wherever it came from.
+            row.text = row
+                .text
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(width)
+                .collect();
         }
         rows
     }
 }
 
 /// Breaks text into rows at spaces. The first row starts with `marker`, the
-/// others are indented to match. Control characters are left out, so that no
-/// text can take over the display.
+/// others are indented to match.
 fn wrap(text: &str, width: usize, marker: &str) -> Vec<String> {
     let indent = " ".repeat(marker.chars().count());
     let room = width.saturating_sub(indent.len()).max(1);
     let mut rows = Vec::new();
     let mut row = String::new();
     for word in text.split_whitespace() {
-        let mut word: Vec<char> = word.chars().filter(|c| !c.is_control()).collect();
+        let mut word: Vec<char> = word.chars().collect();
         let used = row.chars().count();
         if used > 0 && used + 1 + word.len() > room {
             rows.push(std::mem::take(&mut row));
@@ -221,8 +230,33 @@ mod tests {
     }
 
     #[test]
-    fn text_cannot_control_the_display() {
-        assert_eq!(wrap("a\u{1b}[2Jb c", 20, ""), ["a[2Jb c"]);
+    fn no_text_can_control_the_display() {
+        let evil = "a\u{1b}[2Jb\u{7}";
+        let place = Place {
+            name: evil.into(),
+            content: Content::Document(vec![evil.into()]),
+        };
+        let hints = [Hint {
+            keys: "Enter",
+            does: evil.into(),
+        }];
+        let rows = Picture::new(&place, 0, &hints, evil).rows(40, 12);
+        assert_eq!(rows[0].text, "a[2Jb");
+        assert!(rows.iter().all(|row| !row.text.contains(char::is_control)));
+    }
+
+    #[test]
+    fn the_longest_help_fits_on_a_small_console() {
+        let place = Launcher.place();
+        let help = spoken::what_can_i_do(&place, 0, false);
+        let rows = Picture::new(&place, 0, &[], &help).rows(40, 12);
+        let caption: Vec<&str> = rows
+            .iter()
+            .filter(|row| row.style == Style::Caption)
+            .map(|row| row.text.as_str())
+            .collect();
+        assert_eq!(caption.join(" "), help);
+        assert!(rows.iter().any(|row| row.style == Style::Current));
     }
 
     #[test]

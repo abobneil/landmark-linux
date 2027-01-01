@@ -9,27 +9,38 @@
 //! {"seq":2,"t_ms":130,"event":"key","key":"down"}
 //! ```
 //!
+//! Every utterance is "queued" first and ends with exactly one of "finished",
+//! "cancelled" and "failed". "started" comes in between if the sound device
+//! took any of its sound. The trace knows what the device says, not whether a
+//! loudspeaker was on.
+//!
 //! The trace holds everything the owner hears, so it is off unless asked for
 //! and only its owner can read the file. Never pass it a key that is part of a
 //! secret.
+//!
+//! When the file is full, it is renamed to end in ".old", in place of an older
+//! one, and a new file begins. The numbers carry on.
 
+use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::fs::{File, OpenOptions, Permissions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeechEvent {
     /// The shell asked for the words.
     Queued,
-    /// The first sound of the words went to the sound device.
+    /// The sound device has taken the first sound of the words.
     Started,
-    /// The last sound of the words has been played.
+    /// The sound device says that it has played the last sound of the words.
     Finished,
-    /// The words were stopped, or dropped before they started.
+    /// The words were stopped before their end, or before they started.
     Cancelled,
+    /// The voice made no sound of them, or the sound device was lost.
+    Failed,
 }
 
 impl SpeechEvent {
@@ -39,6 +50,7 @@ impl SpeechEvent {
             Self::Started => "started",
             Self::Finished => "finished",
             Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
         }
     }
 }
@@ -50,9 +62,14 @@ pub struct Trace {
 }
 
 struct Open {
+    path: PathBuf,
     file: File,
+    size: u64,
     seq: u64,
 }
+
+/// A file is full at this size. It holds about 30,000 lines.
+const FULL: u64 = 4 * 1024 * 1024;
 
 impl Trace {
     pub fn off() -> Self {
@@ -62,26 +79,28 @@ impl Trace {
         }
     }
 
-    /// Appends to `path`. If the file already holds a trace, `seq` and `id`
-    /// carry on from it, so a restarted shell never reuses a number.
+    /// Appends to `path`. If there already is a trace, `seq` and `id` carry on
+    /// from it, so a restarted shell never reuses a number.
     pub fn to_file(path: &Path) -> io::Result<Self> {
-        let mut file = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .open(path)?;
-        let mut old = Vec::new();
-        file.read_to_end(&mut old)?;
-        let old = String::from_utf8_lossy(&old);
-        if !old.is_empty() && !old.ends_with('\n') {
+        let mut file = open_private(path)?;
+        let mut old = String::new();
+        // After a full file was set aside, the new one may not hold an id yet.
+        if let Ok(mut before) = File::open(set_aside(path)) {
+            read_some(&mut before, &mut old)?;
+        }
+        read_some(&mut file, &mut old)?;
+        let mut size = file.metadata()?.len();
+        if size > 0 && !old.ends_with('\n') {
             // A crash cut the last line short. Keep the next one whole.
             file.write_all(b"\n")?;
+            size += 1;
         }
         Ok(Self {
             last_id: highest(&old, "\"id\":"),
             open: Some(Mutex::new(Open {
+                path: path.into(),
                 file,
+                size,
                 seq: highest(&old, "\"seq\":"),
             })),
         })
@@ -119,7 +138,56 @@ impl Trace {
         line.push_str("}\n");
         // Speech matters more than its record: a full disk must not stop it.
         let _ = open.file.write_all(line.as_bytes());
+        open.size += line.len() as u64;
+        if open.size >= FULL {
+            let _ = open.begin_new_file();
+        }
     }
+}
+
+impl Open {
+    fn begin_new_file(&mut self) -> io::Result<()> {
+        self.size = 0;
+        std::fs::rename(&self.path, set_aside(&self.path))?;
+        self.file = open_private(&self.path)?;
+        Ok(())
+    }
+}
+
+fn set_aside(path: &Path) -> PathBuf {
+    let mut name = OsString::from(path);
+    name.push(".old");
+    name.into()
+}
+
+/// Opens a file to append to that nobody else can read, even if it was there
+/// before with other rights.
+fn open_private(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        // No following of links, and no waiting if it is a pipe.
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let about = file.metadata()?;
+    // SAFETY: geteuid has no conditions and cannot fail.
+    if !about.is_file() || about.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::other("not a file of this account"));
+    }
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    Ok(file)
+}
+
+/// Reads the end of a trace file. Full files are a little larger than `FULL`.
+fn read_some(file: &mut File, text: &mut String) -> io::Result<()> {
+    let size = file.metadata()?.len();
+    file.seek(SeekFrom::Start(size.saturating_sub(FULL * 2)))?;
+    let mut bytes = Vec::new();
+    file.take(FULL * 2).read_to_end(&mut bytes)?;
+    *text += &String::from_utf8_lossy(&bytes);
+    Ok(())
 }
 
 /// The largest number that follows `label` anywhere in the trace.
@@ -197,6 +265,7 @@ mod tests {
     impl Drop for TempFile {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(set_aside(&self.0));
         }
     }
 
@@ -227,6 +296,37 @@ mod tests {
         assert_eq!(trace.last_id(), 41);
         trace.key("up");
         assert_eq!(file.lines()[1], r#"{"seq":2,"event":"key","key":"up"}"#);
+    }
+
+    #[test]
+    fn closes_an_old_file_to_others() {
+        let file = TempFile::new("rights");
+        std::fs::write(&file.0, "").unwrap();
+        std::fs::set_permissions(&file.0, Permissions::from_mode(0o644)).unwrap();
+        Trace::to_file(&file.0).unwrap();
+        let mode = std::fs::metadata(&file.0).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn does_not_follow_a_link() {
+        let (target, link) = (TempFile::new("target"), TempFile::new("link"));
+        std::fs::write(&target.0, "").unwrap();
+        std::os::unix::fs::symlink(&target.0, &link.0).unwrap();
+        assert!(Trace::to_file(&link.0).is_err());
+    }
+
+    #[test]
+    fn sets_a_full_file_aside() {
+        let file = TempFile::new("full");
+        let trace = Trace::to_file(&file.0).unwrap();
+        trace.speech(SpeechEvent::Queued, 7, &"a".repeat(FULL as usize));
+        trace.key("down");
+        assert_eq!(file.lines(), [r#"{"seq":2,"event":"key","key":"down"}"#]);
+        assert!(std::fs::metadata(set_aside(&file.0)).unwrap().len() > FULL);
+        drop(trace);
+        // The id is only in the file that was set aside.
+        assert_eq!(Trace::to_file(&file.0).unwrap().last_id(), 7);
     }
 
     #[test]

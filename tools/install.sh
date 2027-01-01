@@ -38,11 +38,20 @@ REMOTE
     exit
 fi
 
+# One folder for both ways of building. Otherwise an old program could be lying
+# where this script looks, while the new one went somewhere else.
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$PWD/target}
+case $CARGO_TARGET_DIR in
+    /*) ;;
+    *) CARGO_TARGET_DIR=$PWD/$CARGO_TARGET_DIR ;;
+esac
+program=$CARGO_TARGET_DIR/release/headland-shell
+rm -f "$program"
 "${cargo[@]}" build --release --locked
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 cp -r system/. "$staging"
-install -m 755 "${CARGO_TARGET_DIR:-target}/release/headland-shell" "$staging/usr/lib/headland/"
+install -m 755 "$program" "$staging/usr/lib/headland/"
 
 # A program built on a newer system than Debian 13 would not start there.
 needs=$(grep -ao 'GLIBC_2\.[0-9]*' "$staging/usr/lib/headland/headland-shell" | sort -Vu | tail -1)
@@ -67,15 +76,33 @@ done > "$staging/etc/headland/shell.env"
 set -e
 files=$(mktemp -d)
 tar -xz -C "$files"
-packages="libespeak-ng1 espeak-ng-data libasound2t64 kbd console-setup-linux"
-dpkg -s $packages > /dev/null 2>&1 || {
-    apt-get update -q
-    DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends $packages
-} < /dev/null
+
+# The shell gets an account of its own. If a person already has that name, the
+# shell would run as them and they could control it.
+own_account() {
+    account=$(getent passwd headland) || return 1
+    IFS=: read -r _ _ number _ name home login <<< "$account"
+    [ "$number" -lt 1000 ] && [ "$name" = "Headland shell" ] && [ "$home" = / ] &&
+        [[ $login = */nologin ]] && [ "$(id -nG headland)" = headland ]
+}
+if getent passwd headland > /dev/null && ! own_account; then
+    echo "This computer has another account named headland. Nothing was installed." >&2
+    rm -r "$files"
+    exit 1
+fi
+
+for package in libespeak-ng1 espeak-ng-data libasound2t64 kbd console-setup-linux; do
+    # "dpkg -s" would also accept a package that was removed but left settings.
+    if [ "$(dpkg-query -Wf '${db:Status-Status}' $package 2> /dev/null)" != installed ]; then
+        apt-get update -q
+        DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends $package
+    fi
+done < /dev/null
 cp -r --remove-destination "$files/." /
 rm -r "$files"
 systemctl daemon-reload
 systemd-sysusers headland.conf
+own_account || { echo "The account for the shell is not as it should be." >&2; exit 1; }
 sysctl -q -p /usr/lib/sysctl.d/90-headland.conf
 systemctl mask --now getty@tty1.service
 systemctl enable headland-shell.service

@@ -5,11 +5,21 @@
 #
 #   tools/debian-13.sh cargo test
 #
-# The tree and the build output go to HEADLAND_BUILD_DIR (/var/tmp/headland-build
-# if not set). Delete that folder to start again.
+# The tree and the build output go to HEADLAND_BUILD_DIR (~/.cache/headland-build
+# if not set). Delete that folder to start again. It must belong to you and be
+# closed to everyone else: what is built with it runs as a system service.
 set -euo pipefail
 source=$(cd "$(dirname "$0")/.." && pwd)
-build=${HEADLAND_BUILD_DIR:-/var/tmp/headland-build}
+build=${HEADLAND_BUILD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/headland-build}
+mkdir -p "$(dirname "$build")"
+mkdir -m 700 "$build" 2> /dev/null || true
+# Somebody else could have made the folder first and put a compiler in it.
+if [ -L "$build" ] || [ ! -d "$build" ] || [ ! -O "$build" ] || [ "$(stat -c %a "$build")" != 700 ]; then
+    echo "$build is not a folder that only you can open (mode 700, no link). Set HEADLAND_BUILD_DIR to one." >&2
+    exit 1
+fi
+build=$(cd "$build" && pwd -P)
+target=${CARGO_TARGET_DIR:-$build/target}
 tree=$build/debian-13
 packages="bash coreutils gcc pkgconf libc6-dev libasound2-dev libespeak-ng-dev espeak-ng-data"
 
@@ -45,7 +55,7 @@ CONF
     touch "$tree/ready"
 fi
 
-mkdir -p "$build/tmp" "$HOME/.cargo"
+mkdir -p "$build/tmp" "$target" "$HOME/.cargo"
 # In a git worktree the repository itself is somewhere else.
 git=$(cd "$source" && git rev-parse --path-format=absolute --git-common-dir)
 exec bwrap --die-with-parent --unshare-user --unshare-ipc \
@@ -54,7 +64,8 @@ exec bwrap --die-with-parent --unshare-user --unshare-ipc \
     --ro-bind /etc/resolv.conf /etc/resolv.conf --ro-bind /etc/ssl /etc/ssl \
     --dev /dev --proc /proc --tmpfs /tmp \
     --ro-bind "$git" "$git" --bind "$source" "$source" --bind "$build" "$build" \
+    --bind "$target" "$target" \
     --bind "$HOME/.cargo" "$HOME/.cargo" --ro-bind "$HOME/.rustup" "$HOME/.rustup" \
     --setenv PATH "$HOME/.cargo/bin:/usr/bin" \
-    --setenv CARGO_TARGET_DIR "${CARGO_TARGET_DIR:-$build/target}" --setenv TMPDIR "$build/tmp" \
+    --setenv CARGO_TARGET_DIR "$target" --setenv TMPDIR "$build/tmp" \
     --chdir "$PWD" "$@"

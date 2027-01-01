@@ -2,12 +2,17 @@
 # systemd runs this as root each time the shell has ended. It is the only
 # thing the shell can ask of root: to shut down.
 
-# After a failure the position stays, so that the shell can go back to it.
-if [ "$SERVICE_RESULT" = success ]; then
-    rm -f /run/headland/position
+# Starting the target directly, and not through "systemctl poweroff", means
+# that systemd has already accepted or refused it when this script ends. If
+# accepted, it does not start the shell again. If refused, it does, and the
+# shell finds its note that it wanted to shut down and says that it failed.
+if [ "$EXIT_STATUS" = 10 ]; then
+    # A test machine without anyone near its power button sets this to "reboot".
+    exec systemctl --no-block --job-mode=replace-irreversibly \
+        start "${HEADLAND_SHUT_DOWN:-poweroff}.target"
 fi
 
-# A test machine without anyone near its power button sets this to "reboot".
-if [ "$EXIT_STATUS" = 10 ]; then
-    systemctl --no-block "${HEADLAND_SHUT_DOWN:-poweroff}"
+# After a failure the position stays, so that the shell can go back to it.
+if [ "$SERVICE_RESULT" = success ]; then
+    rm -f "$RUNTIME_DIRECTORY/position"
 fi

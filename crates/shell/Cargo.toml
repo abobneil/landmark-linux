@@ -13,5 +13,8 @@ headland-speech.workspace = true
 headland-structure.workspace = true
 libc.workspace = true
 
+[dev-dependencies]
+headland-speech = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true

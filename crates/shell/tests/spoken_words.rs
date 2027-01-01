@@ -1,4 +1,6 @@
 //! Press these keys, expect these exact spoken words.
+//!
+//! These tests stop at the words. `shell.rs` tests what then happens to them.
 
 use headland_shell::keys::Keyboard;
 use headland_shell::launcher::Launcher;
@@ -38,7 +40,7 @@ fn code(key: &str) -> u16 {
 
 impl Person {
     fn at_the_launcher() -> Self {
-        let mut session = Session::new(Box::new(Launcher));
+        let mut session = Session::new(Box::new(Launcher), 1);
         assert_eq!(session.greeting(), "Headland. Launcher. Notes, 1 of 4.");
         Self {
             keyboard: Keyboard::default(),
@@ -46,12 +48,14 @@ impl Person {
         }
     }
 
-    /// Presses keys together, in order, and lets them go.
+    /// Presses keys together, in order, and lets them go. Only the last one
+    /// may do anything.
     fn react(&mut self, keys: &str) -> Reaction {
         let codes: Vec<u16> = keys.split('+').map(code).collect();
         let mut reaction = Reaction::default();
         for code in &codes {
             if let Some(press) = self.keyboard.change(*code, true) {
+                assert_eq!(reaction, Reaction::default(), "too early in {keys}");
                 reaction = self.session.press(&press);
             }
         }
@@ -232,16 +236,23 @@ fn keys_without_a_use_change_nothing() {
 }
 
 #[test]
-fn leaving_for_a_text_console_warns_that_it_is_silent() {
+fn text_consoles() {
     let mut person = Person::at_the_launcher();
+    // Nothing is said before the console is really there.
     assert_eq!(
         person.react("control+alt+f2"),
         Reaction {
-            say: Some(
-                "Text console 2. It does not speak. Press Control Alt F1 to come back.".into()
-            ),
+            say: None,
             effect: Some(Effect::Console(2))
         }
+    );
+    assert_eq!(
+        person.session.went_to_console(2),
+        "Text console 2. It does not speak. Press Control Alt F1 to come back."
+    );
+    assert_eq!(
+        person.session.stayed(2),
+        "Text console 2 did not open. Launcher. Notes, 1 of 4."
     );
     person.press("control+alt+f1", "Launcher, list. Notes, 1 of 4.");
 }
@@ -249,7 +260,7 @@ fn leaving_for_a_text_console_warns_that_it_is_silent() {
 #[test]
 fn a_failure_brings_the_person_back_to_the_same_place() {
     let after_failure = |saved: &str| {
-        let mut session = Session::new(Box::new(Launcher));
+        let mut session = Session::new(Box::new(Launcher), 1);
         session.restore(saved);
         (session.greeting_after_failure(), session.rate())
     };
@@ -283,10 +294,16 @@ fn a_failure_brings_the_person_back_to_the_same_place() {
         "Headland restarted. Shut down the computer? No, 1 of 2."
     );
 
-    // A damaged or outdated record leads to the launcher.
-    for damaged in ["", "fast", "9999\nmail", "175\nnotes\nx\ny"] {
-        let (words, rate) = after_failure(damaged);
-        assert!(words.starts_with("Headland restarted. "), "{words}");
-        assert_eq!(rate, 175);
+    // A damaged or outdated record leads as far as it still makes sense.
+    let launcher = "Headland restarted. Launcher. Notes, 1 of 4.";
+    let notes = format!("Headland restarted. Notes. {words}");
+    for (damaged, expected) in [
+        ("", launcher),
+        ("fast", launcher),
+        ("9999\nmail", launcher),
+        ("175\nmail\nx", launcher),
+        ("175\nnotes\nx\ny", &notes),
+    ] {
+        assert_eq!(after_failure(damaged), (expected.into(), 175), "{damaged}");
     }
 }

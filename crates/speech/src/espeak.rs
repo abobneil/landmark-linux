@@ -2,6 +2,7 @@
 //!
 //! The library is called directly, with no speech server in between: fewer
 //! parts that can fail, and a stop takes effect within one piece of sound.
+//! What the sound device already holds is still heard.
 
 use std::ffi::{CString, c_char, c_int, c_short, c_uint, c_void};
 use std::ops::ControlFlow;
@@ -111,16 +112,16 @@ impl Voice for Espeak {
         text: &str,
         words_per_minute: u32,
         out: &mut dyn FnMut(&[i16]) -> ControlFlow<()>,
-    ) {
+    ) -> Result<(), String> {
         // The text ends at the first zero byte for the library.
         let text = CString::new(text.replace('\0', " ")).expect("zero bytes were replaced");
         let mut out: Output = out;
         *OUTPUT.lock().unwrap() = &raw mut out as usize;
         // SAFETY: `text` and `out` outlive the call, which returns only when
         // all sound has been handed over.
-        let result = unsafe {
-            espeak_SetParameter(PARAMETER_RATE, words_per_minute as c_int, 0);
-            espeak_Synth(
+        let (rate, result) = unsafe {
+            let rate = espeak_SetParameter(PARAMETER_RATE, words_per_minute as c_int, 0);
+            let result = espeak_Synth(
                 text.as_ptr().cast(),
                 text.as_bytes_with_nul().len(),
                 0,
@@ -129,12 +130,14 @@ impl Voice for Espeak {
                 CHARS_UTF8,
                 ptr::null_mut(),
                 ptr::null_mut(),
-            )
+            );
+            (rate, result)
         };
         *OUTPUT.lock().unwrap() = 0;
-        if result != 0 {
-            eprintln!("eSpeak NG could not speak ({result})");
+        if (rate, result) != (0, 0) {
+            return Err(format!("eSpeak NG could not speak ({rate}, {result})"));
         }
+        Ok(())
     }
 }
 
@@ -149,10 +152,12 @@ mod tests {
 
         let length = |voice: &mut Espeak, text, speed| {
             let mut count = 0;
-            voice.speak(text, speed, &mut |samples| {
-                count += samples.len();
-                ControlFlow::Continue(())
-            });
+            voice
+                .speak(text, speed, &mut |samples| {
+                    count += samples.len();
+                    ControlFlow::Continue(())
+                })
+                .unwrap();
             count
         };
         let normal = length(&mut voice, "Settings, 2 of 4", 175);
@@ -160,10 +165,12 @@ mod tests {
         assert!(length(&mut voice, "Settings, 2 of 4", 350) < normal * 7 / 10);
 
         let mut pieces = 0;
-        voice.speak("Settings, 2 of 4", 175, &mut |_| {
-            pieces += 1;
-            ControlFlow::Break(())
-        });
+        voice
+            .speak("Settings, 2 of 4", 175, &mut |_| {
+                pieces += 1;
+                ControlFlow::Break(())
+            })
+            .unwrap();
         assert_eq!(pieces, 1);
         // A stop must not damage what comes next.
         // The library varies the length by a few samples from one time to the next.

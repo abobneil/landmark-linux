@@ -10,14 +10,13 @@ const RATES: std::ops::RangeInclusive<u32> = 100..=450;
 const RATE_STEP: u32 = 25;
 const DEFAULT_RATE: u32 = 175;
 
-/// The text console the shell itself is on.
-const OWN_CONSOLE: u8 = 1;
-
 pub struct Session {
     /// The places the person came through. Never empty; the last is current.
     open: Vec<Open>,
     rate: u32,
     last_words: String,
+    /// The text console the shell itself is on.
+    own_console: u8,
 }
 
 struct Open {
@@ -35,12 +34,13 @@ pub struct Reaction {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
     ShutDown,
-    /// Show another text console.
+    /// Show another text console. Nothing is said yet, because it may fail:
+    /// `went_to_console` and `stayed` have the words for both.
     Console(u8),
 }
 
 impl Session {
-    pub fn new(first: Box<dyn App>) -> Self {
+    pub fn new(first: Box<dyn App>, own_console: u8) -> Self {
         Self {
             open: vec![Open {
                 app: first,
@@ -48,6 +48,7 @@ impl Session {
             }],
             rate: DEFAULT_RATE,
             last_words: String::new(),
+            own_console,
         }
     }
 
@@ -75,6 +76,26 @@ impl Session {
     /// The first words after the shell stopped unexpectedly and came back.
     pub fn greeting_after_failure(&mut self) -> String {
         self.remember(format!("Headland restarted. {}", self.arrival()))
+    }
+
+    /// The first words after the computer was told to shut down and did not.
+    pub fn greeting_after_failed_shut_down(&mut self) -> String {
+        self.remember(format!("Shutting down failed. {}", self.arrival()))
+    }
+
+    pub fn went_to_console(&mut self, number: u8) -> String {
+        self.remember(format!(
+            "Text console {number}. It does not speak. \
+             Press Control Alt F{} to come back.",
+            self.own_console
+        ))
+    }
+
+    pub fn stayed(&mut self, number: u8) -> String {
+        self.remember(format!(
+            "Text console {number} did not open. {}",
+            self.arrival()
+        ))
     }
 
     pub fn press(&mut self, press: &Press) -> Reaction {
@@ -155,14 +176,11 @@ impl Session {
     }
 
     fn go_to_console(&mut self, number: u8) -> Reaction {
-        if number == OWN_CONSOLE {
+        if number == self.own_console {
             return Reaction::say(self.where_am_i());
         }
         Reaction {
-            say: Some(format!(
-                "Text console {number}. It does not speak. \
-                 Press Control Alt F{OWN_CONSOLE} to come back."
-            )),
+            say: None,
             effect: Some(Effect::Console(number)),
         }
     }
