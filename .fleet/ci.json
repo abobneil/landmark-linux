@@ -1,0 +1,12 @@
+{
+  "jobs": {
+    "check": {
+      "on": ["pull_request", "main"],
+      "run": [
+        "PATH=/BigData/fleet/tools/rust/bin:$PATH tools/check.sh",
+        "/BigData/fleet/tools/appcheck/bin/appcheck"
+      ],
+      "timeoutMinutes": 10
+    }
+  }
+}

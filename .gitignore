@@ -1,0 +1,3 @@
+/target/
+# Settings of one machine: host names, devices, passwords.
+/local.env

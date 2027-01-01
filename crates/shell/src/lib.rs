@@ -1,0 +1,10 @@
+//! Headland's shell, without the keyboard, screen and sound of a real machine.
+
+pub mod keys;
+pub mod launcher;
+pub mod picture;
+pub mod saved;
+pub mod session;
+pub mod shell;
+pub mod spoken;
+pub mod systemd;
