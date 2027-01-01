@@ -24,6 +24,8 @@ Useful issues at this stage:
 
 Please leave out private details about yourself or the people you help, such as full names, addresses or medical information. Issues are public.
 
+If you have found a security or privacy vulnerability, do not open an issue. Follow the [security policy](SECURITY.md) to report it privately.
+
 ## Make your contribution accessible
 
 Many of the people reading your issue or pull request use a screen reader, a braille display or magnification. Anything you contribute has to work for them.
