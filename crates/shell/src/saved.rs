@@ -82,15 +82,16 @@ impl Saved {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use headland_speech::fake::TempFolder;
 
     #[test]
     fn tries_again_after_it_could_not_write() {
-        let folder = std::env::temp_dir().join(format!("headland-saved-{}", std::process::id()));
+        let outer = TempFolder::new();
+        let folder = outer.join("not yet there");
         let mut saved = Saved::new(Some(&folder));
         saved.keep("here", false);
         std::fs::create_dir(&folder).unwrap();
         saved.keep("here", false);
         assert_eq!(saved.take(), Start::AfterFailure("here".into()));
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

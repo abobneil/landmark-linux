@@ -21,11 +21,12 @@ RuntimeDirectoryPreserve=yes
 
 Restart=always
 RestartSec=100ms
-# The shell says it is ready, and then that it is well, only while its voice is
-# loaded and its sound device plays. The one exception is a device that is not
-# there, such as a screen that is off: the shell waits for it in silence.
+# The shell says it is ready, and then that it is well, while its voice is
+# loaded and its sound device plays, or is not there, such as a screen that is
+# off. It stops saying so 2 seconds after the last answer of the device. If
+# words fail again and again, it ends by itself.
 TimeoutStartSec=15
-WatchdogSec=10
+WatchdogSec=8
 TimeoutStopSec=5
 # 10 is how the shell asks for the computer to be shut down. If that fails, it
 # is started again like after any other end.

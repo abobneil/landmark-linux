@@ -32,6 +32,8 @@ ctl.hw {
 }
 ";
 
+const WRONG_NAME: &str = "no such name. \"plughw:0,3\" is the third device of the first sound card";
+
 /// How much sound waits in the device. This is the smallest part of the delay
 /// between a key and its words that we choose ourselves.
 const BUFFER_MICROSECONDS: c_uint = 20_000;
@@ -154,7 +156,9 @@ unsafe extern "C" {
 }
 
 pub struct AlsaSound {
-    name: CString,
+    name: String,
+    /// Whether there can be such a device.
+    known: bool,
     config: Config,
     open: Option<Open>,
     last_problem: String,
@@ -219,28 +223,29 @@ impl Config {
         Self(config)
     }
 
-    /// Whether `DEVICES` has the name. The library gives the same error for a
-    /// wrong name as for a sound card that is not there, and for a wrong name
-    /// nobody should wait.
-    fn must_know(&self, name: &CStr) -> Result<(), Problem> {
+    /// Whether the name is one of `DEVICES` with arguments it can take. The
+    /// library gives the same error for a wrong name as for a sound card that is
+    /// not there, and for a wrong name nobody should wait.
+    fn knows(&self, name: &str) -> bool {
+        let (device, arguments) = name.split_once(':').unwrap_or((name, ""));
+        // The library also takes names with dots, such as "pcm.null", and finds
+        // any part of `DEVICES` by them.
+        let plain = |c: char| c.is_ascii_alphanumeric() || "=,_".contains(c);
+        if !["default", "plughw", "null"].contains(&device) || !arguments.chars().all(plain) {
+            return false;
+        }
+        let name = CString::new(name).expect("there is no zero in it");
         let mut found = null_mut();
         // SAFETY: the texts end with a zero, and what was found is a copy that
         // is not used again.
-        let answer = unsafe {
-            let answer =
-                snd_config_search_definition(self.0, c"pcm".as_ptr(), name.as_ptr(), &mut found);
+        unsafe {
+            let (kind, name) = (c"pcm".as_ptr(), name.as_ptr());
+            let answer = snd_config_search_definition(self.0, kind, name, &mut found);
             if answer >= 0 {
                 snd_config_delete(found);
             }
-            answer
-        };
-        if answer >= 0 {
-            return Ok(());
+            answer >= 0
         }
-        Err(Problem {
-            kind: NoSound::Broken,
-            text: "no such name. \"plughw:0,3\" is the third device of the first sound card".into(),
-        })
     }
 }
 
@@ -421,9 +426,11 @@ impl AlsaSound {
     /// `name` is a device in `DEVICES`, such as "plughw:0,3". The sound card
     /// need not be there yet: at startup the shell is ready before it is.
     pub fn new(name: &str) -> Self {
+        let config = Config::load();
         Self {
-            name: CString::new(name).unwrap_or_default(),
-            config: Config::load(),
+            name: name.into(),
+            known: config.knows(name),
+            config,
             open: None,
             last_problem: String::new(),
         }
@@ -432,23 +439,28 @@ impl AlsaSound {
     /// What is wrong with the name, for a person who sets it. Says nothing
     /// about whether there is such a sound card now.
     pub fn check_name(name: &str) -> Result<(), String> {
-        if name == "null" {
+        if name.starts_with("null") {
             return Err("nobody hears \"null\". It is for tests".into());
         }
-        let name = CString::new(name).map_err(|error| error.to_string())?;
-        let known = Config::load().must_know(&name);
-        known.map_err(|problem| problem.text)
+        let known = Config::load().knows(name);
+        known.then_some(()).ok_or(WRONG_NAME.into())
     }
 
     fn open(&self) -> Result<Open, Problem> {
-        self.config.must_know(&self.name)?;
-        let device = Device::open(&self.name, &self.config)?;
+        if !self.known {
+            return Err(Problem {
+                kind: NoSound::Broken,
+                text: WRONG_NAME.into(),
+            });
+        }
+        let name = CString::new(self.name.as_str()).expect("there is no zero in it");
+        let device = Device::open(&name, &self.config)?;
         let screen = Screen::of(&device, &self.config)?;
         if let Some(screen) = &screen {
             screen.must_be_on()?;
         }
         device.prepare()?;
-        eprintln!("sound device {} open", self.name.to_string_lossy());
+        eprintln!("sound device {} open", self.name);
         if screen.is_some() {
             device.write(&vec![
                 0;
@@ -479,8 +491,7 @@ impl AlsaSound {
     /// Reports a problem once, not a hundred times a second.
     fn report(&mut self, problem: Problem) -> NoSound {
         if problem.text != self.last_problem {
-            let name = self.name.to_string_lossy();
-            eprintln!("sound device {name}: {}", problem.text);
+            eprintln!("sound device {}: {}", self.name, problem.text);
             self.last_problem = problem.text;
         }
         problem.kind
@@ -533,6 +544,14 @@ mod tests {
             "plughw:0,x",
             "plughw:0,3,1",
             "plugwh:0,3",
+            "plughw:0,-1",
+            "plughw:0,3.slave.pcm",
+            "pcm.null",
+            "pcm.null.slave.pcm",
+            "pcm.plughw:0,3",
+            "default.slave.pcm",
+            "null.slave.pcm",
+            "default\0",
             "",
         ] {
             assert_eq!(
@@ -542,6 +561,8 @@ mod tests {
             );
             assert!(AlsaSound::check_name(name).is_err(), "{name}");
         }
-        assert!(AlsaSound::check_name("null").is_err());
+        for name in ["null", "null:"] {
+            assert!(AlsaSound::check_name(name).is_err(), "{name}");
+        }
     }
 }

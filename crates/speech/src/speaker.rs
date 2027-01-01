@@ -10,23 +10,43 @@
 //! If the device goes away, what it was saying is lost, and so is everything
 //! that is asked for until the shell has heard that the device is back. Then
 //! the shell says where the person is.
+//!
+//! # When the shell is started again
+//!
+//! Two things are watched, and they have nothing to do with each other.
+//!
+//! Does everything answer? The device answers by playing or by not being there.
+//! While it only hangs or gives errors, or the voice does not load, `health` is
+//! `NoAnswer`. systemd hears nothing then, and 10 seconds after the last answer
+//! it starts the shell again.
+//!
+//! Are words heard? An announcement has failed if the device lost it or the
+//! voice made no sound of it. The shell then says where the person is, which is
+//! the next try. After 5 failures in a row `health` is `Broken`, and the shell
+//! ends. The count goes back to 0 once words were heard to their end, or were
+//! stopped by the person after some sound of them was heard. It stays as it is
+//! if the device went away, or if words were dropped before they were tried.
 
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::output::{Condition, Output, PIECE, Report};
-use crate::{Sound, SpeechEvent, Trace, Voice};
+use crate::output::{Output, PIECE, Report};
+use crate::{NoSound, Sound, SpeechEvent, Trace, Voice};
 
 /// Quieter than this is silence at the start of an utterance.
 const SILENCE: u16 = 32;
 
-/// How long the device may go without an answer.
+/// How long the device may go without an answer. Two seconds more than the
+/// watchdog in headland-shell.service makes 10 seconds.
 const PATIENCE: Duration = Duration::from_secs(2);
+
+/// So many announcements in a row may fail.
+const FAILURES: u32 = 5;
 
 /// How long to wait before trying a device again.
 const RETRY: Duration = Duration::from_millis(20);
@@ -48,8 +68,10 @@ pub enum Health {
     /// The voice is loaded, but there is no device to play on. Starting again
     /// would not help: the thread carries on by itself once there is one.
     NoDevice,
-    /// The voice or the device is not ready, hangs or keeps failing.
-    Failing,
+    /// The voice or the device does not answer, or not yet.
+    NoAnswer,
+    /// Words fail again and again. Only starting again can help.
+    Broken,
 }
 
 pub struct Speaker {
@@ -65,8 +87,9 @@ struct Shared {
     stopped_up_to: AtomicU64,
     /// Utterances up to this id are over.
     done_up_to: AtomicU64,
-    /// Whether the voice is loaded and made sound the last time.
-    voice_works: AtomicBool,
+    voice_loaded: AtomicBool,
+    /// How many announcements have failed in a row.
+    failures: AtomicU32,
     device: Arc<Report>,
 }
 
@@ -75,10 +98,9 @@ impl Speaker {
     /// plays it, while the voice loads on a thread of its own. The first `stop`
     /// cuts the first sound short.
     ///
-    /// `on_return` is called each time a device that was lost plays again. Pass
-    /// its number to `returned`, or nothing more will be heard. It is called
-    /// once more if nothing was said since and words have failed before: only
-    /// other words can show that they work again.
+    /// `on_return` is called each time a device that was lost plays again, and
+    /// when the voice made no sound of some words. Pass its number to
+    /// `returned`, or nothing more will be heard, and say something.
     pub fn start<V: Voice + 'static, S: Sound>(
         load_voice: impl FnOnce() -> V + Send + 'static,
         open_sound: impl FnOnce() -> S + Send + 'static,
@@ -91,8 +113,9 @@ impl Speaker {
             trace,
             stopped_up_to: AtomicU64::new(last_id),
             done_up_to: AtomicU64::new(last_id),
-            voice_works: AtomicBool::new(false),
-            device: Arc::new(Report::new()),
+            voice_loaded: AtomicBool::new(false),
+            failures: AtomicU32::new(0),
+            device: Arc::default(),
         });
         let (jobs, inbox) = channel();
         let for_player = shared.clone();
@@ -168,13 +191,12 @@ impl Speaker {
     }
 
     fn health_within(&self, patience: Duration) -> Health {
-        if !self.shared.voice_works.load(Ordering::Relaxed) {
-            return Health::Failing;
-        }
-        match self.shared.device.condition(patience) {
-            Condition::Good => Health::Working,
-            Condition::Absent => Health::NoDevice,
-            Condition::Doubtful => Health::Failing,
+        if self.shared.failures.load(Ordering::Acquire) >= FAILURES {
+            Health::Broken
+        } else if self.shared.voice_loaded.load(Ordering::Acquire) {
+            self.shared.device.health(patience)
+        } else {
+            Health::NoAnswer
         }
     }
 }
@@ -195,7 +217,7 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
         loop {
             if loading.as_ref().is_some_and(JoinHandle::is_finished) {
                 voice = loading.take().map(|done| done.join().expect("no voice"));
-                self.shared.voice_works.store(true, Ordering::Relaxed);
+                self.shared.voice_loaded.store(true, Ordering::Release);
             }
             loop {
                 match self.inbox.try_recv() {
@@ -216,8 +238,7 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
             } else if let Some(voice) = &mut voice
                 && let Some(job) = self.queue.pop_front()
             {
-                let end = self.say(voice, &job);
-                self.end(end, &job);
+                self.say(voice, &job);
                 continue;
             } else {
                 self.output.idle()
@@ -242,19 +263,21 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
         }
     }
 
-    fn end(&mut self, event: SpeechEvent, job: &Job) {
+    fn end(&self, event: SpeechEvent, job: &Job) {
         if event == SpeechEvent::Finished {
-            self.output.proved_good();
             job.heard.store(true, Ordering::Release);
         }
         self.shared.trace.speech(event, job.id, &job.text);
         self.shared.done_up_to.store(job.id, Ordering::Release);
     }
 
-    fn say(&mut self, voice: &mut impl Voice, job: &Job) -> SpeechEvent {
-        // Voices begin with silence that the person would have to wait through.
+    fn say(&mut self, voice: &mut impl Voice, job: &Job) {
+        let before = self.output.given();
         let mut started = false;
-        let result = voice.speak(&job.text, job.words_per_minute, &mut |mut samples| {
+        let mut played = Ok(());
+        let spoken = voice.speak(&job.text, job.words_per_minute, &mut |mut samples| {
+            // Voices begin with silence that the person would have to wait
+            // through.
             if !started {
                 let Some(first) = samples.iter().position(|s| s.unsigned_abs() > SILENCE) else {
                     return self.unless_stopped(job);
@@ -263,12 +286,12 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
             }
             for piece in samples.chunks(PIECE) {
                 self.unless_stopped(job)?;
-                if self.output.words(piece).is_err() {
+                played = self.output.play(piece);
+                if played.is_err() {
                     return ControlFlow::Break(());
                 }
                 if !started {
                     started = true;
-                    self.shared.voice_works.store(true, Ordering::Relaxed);
                     self.shared
                         .trace
                         .speech(SpeechEvent::Started, job.id, &job.text);
@@ -276,44 +299,45 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
             }
             ControlFlow::Continue(())
         });
-        if self.is_stopped(job) {
-            if started && !self.is_outdated(job) {
-                self.output.fade_out();
-            }
-            return SpeechEvent::Cancelled;
+        if started && spoken.is_ok() && played.is_ok() {
+            played = self.play_out(job);
         }
-        if self.is_outdated(job) {
-            return SpeechEvent::Failed;
-        }
-        if let Err(problem) = &result {
-            eprintln!("could not say {} characters: {problem}", job.text.len());
+
+        let stopped = self.is_stopped(job);
+        if stopped && started && played.is_ok() {
+            self.output.fade_out();
         }
         // Text without a letter or digit may rightly make no sound.
-        let mute = !started && job.text.contains(char::is_alphanumeric);
-        self.shared
-            .voice_works
-            .store(result.is_ok() && !mute, Ordering::Relaxed);
-        if result.is_err() || !started {
-            return SpeechEvent::Failed;
+        let mute = spoken.is_err() || !started && job.text.contains(char::is_alphanumeric);
+        let failures = self.shared.failures.load(Ordering::Relaxed);
+        let (event, failures) = match played {
+            Err(NoSound::Absent) => (SpeechEvent::Failed, failures),
+            Err(_) => (SpeechEvent::Failed, failures + 1),
+            Ok(()) if stopped && self.output.played() > before => (SpeechEvent::Cancelled, 0),
+            Ok(()) if stopped => (SpeechEvent::Cancelled, failures),
+            Ok(()) if mute => (SpeechEvent::Failed, failures + 1),
+            Ok(()) if started => (SpeechEvent::Finished, 0),
+            Ok(()) => (SpeechEvent::Failed, failures),
+        };
+        self.shared.failures.store(failures, Ordering::Release);
+        self.end(event, job);
+        if mute && !stopped && played.is_ok() {
+            let problem = spoken.err().unwrap_or("no sound".into());
+            eprintln!("could not say {} characters: {problem}", job.text.len());
+            self.output.ask_for_words();
         }
-        self.play_out(job)
     }
 
     /// Sends silence behind the last words until nothing but that silence is
     /// waiting in the device. One piece more pushes out what a converter in
     /// front of the device may hold back without counting it.
-    fn play_out(&mut self, job: &Job) -> SpeechEvent {
+    fn play_out(&mut self, job: &Job) -> Result<(), NoSound> {
         let mut silence = 0;
-        while self.output.waiting() + PIECE > silence {
-            if self.is_stopped(job) {
-                return SpeechEvent::Cancelled;
-            }
-            if self.output.words(&[0; PIECE]).is_err() {
-                return SpeechEvent::Failed;
-            }
+        while self.output.waiting() + PIECE > silence && !self.is_stopped(job) {
+            self.output.play(&[0; PIECE])?;
             silence += PIECE;
         }
-        SpeechEvent::Finished
+        Ok(())
     }
 
     fn is_outdated(&self, job: &Job) -> bool {
@@ -336,43 +360,32 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::{Device, FakeSound, FakeVoice};
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
+    use crate::fake::{Device, FakeSound, FakeVoice, TempFolder};
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
 
     struct Rig {
         speaker: Speaker,
         sound: FakeSound,
-        trace: PathBuf,
+        folder: TempFolder,
         returns: Arc<AtomicUsize>,
     }
 
     impl Rig {
-        fn new(name: &str, device: Device) -> Self {
-            Self::with_voice(name, device, || FakeVoice)
+        fn new(device: Device) -> Self {
+            Self::with_voice(device, || FakeVoice)
         }
 
-        fn with_voice(
-            name: &str,
-            device: Device,
-            load: impl FnOnce() -> FakeVoice + Send + 'static,
-        ) -> Self {
-            Self::with_first_sound(name, FakeSound::new(device), load, Vec::new())
+        fn with_voice(device: Device, load: impl FnOnce() -> FakeVoice + Send + 'static) -> Self {
+            Self::with_first_sound(FakeSound::new(device), load, Vec::new())
         }
 
         fn with_first_sound(
-            name: &str,
             sound: FakeSound,
             load: impl FnOnce() -> FakeVoice + Send + 'static,
             first_sound: Vec<i16>,
         ) -> Self {
-            let folder = format!("headland-speaker-{}-{name}", std::process::id());
-            let folder = std::env::temp_dir().join(folder);
-            std::fs::create_dir(&folder).unwrap();
-            std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o700)).unwrap();
-            let trace = folder.join("trace");
+            let folder = TempFolder::new();
             let returns = Arc::new(AtomicUsize::new(0));
             let count = returns.clone();
             let speaker = Speaker::start(
@@ -382,7 +395,7 @@ mod tests {
                     move || sound
                 },
                 || first_sound,
-                Trace::to_file(&trace).unwrap(),
+                Trace::to_file(&folder.join("trace")).unwrap(),
                 move |_| {
                     count.fetch_add(1, Ordering::SeqCst);
                 },
@@ -390,14 +403,14 @@ mod tests {
             Self {
                 speaker,
                 sound,
-                trace,
+                folder,
                 returns,
             }
         }
 
         /// The trace as "event id", in order.
         fn events(&self) -> Vec<String> {
-            let trace = std::fs::read_to_string(&self.trace).unwrap();
+            let trace = std::fs::read_to_string(self.folder.join("trace")).unwrap();
             trace
                 .lines()
                 .map(|line| {
@@ -420,12 +433,6 @@ mod tests {
         }
     }
 
-    impl Drop for Rig {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(self.trace.parent().unwrap());
-        }
-    }
-
     const LONG: Duration = Duration::from_secs(5);
 
     fn until(what: &str, condition: impl Fn() -> bool) {
@@ -443,7 +450,7 @@ mod tests {
 
     #[test]
     fn says_everything_in_order() {
-        let mut rig = Rig::new("order", Device::Playing);
+        let mut rig = Rig::new(Device::Playing);
         rig.speaker.say("abc", 175);
         rig.speaker.say("de", 175);
         rig.speaker.wait(LONG);
@@ -471,7 +478,7 @@ mod tests {
         let gate = Arc::new(Mutex::new(()));
         let hold = gate.lock().unwrap();
         let voice_gate = gate.clone();
-        let mut rig = Rig::with_voice("stop", Device::Playing, move || {
+        let mut rig = Rig::with_voice(Device::Playing, move || {
             drop(voice_gate.lock().unwrap());
             FakeVoice
         });
@@ -500,7 +507,7 @@ mod tests {
 
     #[test]
     fn a_stop_cuts_words_short() {
-        let mut rig = Rig::new("cut", Device::Playing);
+        let mut rig = Rig::new(Device::Playing);
         let hold = rig.sound.hold_words(20);
         rig.speaker.say(&"a".repeat(100), 175);
         hold.wait();
@@ -523,14 +530,14 @@ mod tests {
         let gate = Arc::new(Mutex::new(()));
         let _hold = gate.lock().unwrap();
         let voice_gate = gate.clone();
-        let rig = Rig::with_voice("no-voice", Device::Playing, move || {
+        let rig = Rig::with_voice(Device::Playing, move || {
             drop(voice_gate.lock().unwrap());
             FakeVoice
         });
         until("good", || {
-            rig.speaker.shared.device.condition(PATIENCE) == Condition::Good
+            rig.speaker.shared.device.health(PATIENCE) == Health::Working
         });
-        assert_eq!(rig.health(), Health::Failing);
+        assert_eq!(rig.health(), Health::NoAnswer);
     }
 
     #[test]
@@ -541,15 +548,15 @@ mod tests {
             Device::Stalled,
             Device::Unsure,
         ];
-        let rigs = devices.map(|device| Rig::new(&format!("{device:?}"), Device::Playing));
+        let rigs = devices.map(|_| Rig::new(Device::Playing));
         for (rig, device) in rigs.iter().zip(devices) {
             until("working", || rig.health() == Health::Working);
             rig.sound.set(device);
         }
         for (rig, device) in rigs.iter().zip(devices) {
-            until("failing", || rig.health() == Health::Failing);
+            until("no answer", || rig.health() == Health::NoAnswer);
             a_while();
-            assert_eq!(rig.health(), Health::Failing, "{device:?}");
+            assert_eq!(rig.health(), Health::NoAnswer, "{device:?}");
             rig.sound.set(Device::Playing);
         }
         for rig in &rigs {
@@ -558,64 +565,84 @@ mod tests {
     }
 
     #[test]
-    fn silence_alone_does_not_make_up_for_words_that_fail() {
-        let mut rig = Rig::new("refuses", Device::RefusesWords);
-        until("working", || rig.health() == Health::Working);
-        rig.speaker.say("a", 175);
-        for round in 1..=100 {
-            until("return", || rig.returns.load(Ordering::SeqCst) == round);
-            assert_eq!(rig.health(), Health::Failing, "round {round}");
-            rig.speaker.returned(round as u64);
-            rig.speaker.say("a", 175);
+    fn a_device_that_only_takes_sound_is_not_ready() {
+        let rig = Rig::new(Device::Stalled);
+        until("voice", || {
+            rig.speaker.shared.voice_loaded.load(Ordering::Acquire)
+        });
+        a_while();
+        assert_eq!(rig.speaker.health(), Health::NoAnswer);
+    }
+
+    /// Loses words so many times.
+    fn fail(rig: &mut Rig, times: usize) {
+        rig.sound.set(Device::RunsDryAfter(1));
+        for _ in 0..times {
+            let round = rig.returns.load(Ordering::SeqCst);
+            rig.speaker.say("abc", 175);
+            until("return", || rig.returns.load(Ordering::SeqCst) > round);
+            rig.speaker.returned(round as u64 + 1);
         }
-        assert_eq!(rig.sound.heard(), "");
-    }
-
-    /// Words fail, and the device plays silence again for longer than it takes
-    /// to trust it after a problem in silence.
-    fn after_failed_words(name: &str) -> Rig {
-        let mut rig = Rig::new(name, Device::Playing);
-        until("working", || rig.health() == Health::Working);
-        let hold = rig.sound.hold_words(1);
-        rig.speaker.say("abc", 175);
-        hold.wait();
-        rig.sound.set(Device::RunsDry);
-        drop(hold);
-        until("failure", || rig.has("failed 1"));
         rig.sound.set(Device::Playing);
-        until("return", || rig.returns.load(Ordering::SeqCst) == 1);
-        rig.speaker.returned(1);
-        thread::sleep(Duration::from_millis(1200));
-        assert_eq!(rig.health(), Health::Failing);
-        rig
     }
 
     #[test]
-    fn after_words_failed_only_words_show_that_all_is_well() {
-        let mut rig = after_failed_words("owed");
-        // Nobody says anything, so the speaker asks for words.
-        until("question", || rig.returns.load(Ordering::SeqCst) == 2);
-        assert_eq!(rig.health(), Health::Failing);
-        rig.speaker.say("d", 175);
+    fn so_many_failures_in_a_row_are_the_end() {
+        let mut rig = Rig::new(Device::Playing);
+        fail(&mut rig, 4);
+        assert_eq!(rig.speaker.health(), Health::Working);
+        rig.speaker.say("a", 175);
         rig.speaker.wait(LONG);
-        assert_eq!(rig.health(), Health::Working);
-        thread::sleep(Duration::from_millis(2200));
-        assert_eq!(rig.returns.load(Ordering::SeqCst), 2);
+        fail(&mut rig, 4);
+        // That the device goes away is no failure, and clears none.
+        let hold = rig.sound.hold_words(12);
+        rig.speaker.say(&"a".repeat(100), 175);
+        hold.wait();
+        rig.sound.set(Device::Absent);
+        drop(hold);
+        until("no device", || rig.speaker.health() == Health::NoDevice);
+        rig.sound.set(Device::Playing);
+        until("return", || rig.returns.load(Ordering::SeqCst) == 9);
+        rig.speaker.returned(9);
+        assert_eq!(rig.speaker.health(), Health::Working);
+        fail(&mut rig, 1);
+        assert_eq!(rig.speaker.health(), Health::Broken);
     }
 
     #[test]
-    fn words_that_play_for_long_need_not_end_to_show_that_all_is_well() {
-        let mut rig = after_failed_words("long");
-        // A letter is one piece, and 1000 pieces are 5 seconds.
-        for (words, condition) in [(990, Condition::Doubtful), (20, Condition::Good)] {
-            let hold = rig.sound.hold_words(words);
-            rig.speaker.say(&"a".repeat(2000), 175);
+    fn stopped_words_count_as_heard_only_if_some_of_them_were() {
+        // The device holds 10 pieces before it plays the first.
+        for (pieces, health) in [(3, Health::Broken), (12, Health::Working)] {
+            let mut rig = Rig::new(Device::Playing);
+            fail(&mut rig, 4);
+            let hold = rig.sound.hold_words(pieces);
+            rig.speaker.say(&"a".repeat(100), 175);
             hold.wait();
-            assert_eq!(rig.speaker.shared.device.condition(PATIENCE), condition);
             rig.speaker.stop();
             drop(hold);
+            rig.speaker.wait(LONG);
+            fail(&mut rig, 1);
+            assert_eq!(rig.speaker.health(), health, "{pieces} pieces");
         }
-        assert!(!rig.events().iter().any(|e| e.starts_with("finished")));
+    }
+
+    #[test]
+    fn a_voice_that_makes_no_sound_is_a_failure() {
+        let mut rig = Rig::new(Device::Playing);
+        for round in 1..=5 {
+            until("working", || rig.speaker.health() == Health::Working);
+            rig.speaker.say(
+                if round == 2 {
+                    FakeVoice::MUTE
+                } else {
+                    FakeVoice::FAILS
+                },
+                175,
+            );
+            // The shell hears of it, and its next words are the next try.
+            until("return", || rig.returns.load(Ordering::SeqCst) == round);
+        }
+        assert_eq!(rig.speaker.health(), Health::Broken);
     }
 
     #[test]
@@ -623,7 +650,7 @@ mod tests {
         let sound = FakeSound::new(Device::Playing);
         let hold = sound.hold_words(10);
         let tone = vec![9999; PIECE * 1000];
-        let mut rig = Rig::with_first_sound("tone", sound, || FakeVoice, tone);
+        let mut rig = Rig::with_first_sound(sound, || FakeVoice, tone);
         rig.speaker.say("a", 175);
         hold.wait();
         rig.speaker.stop();
@@ -638,7 +665,7 @@ mod tests {
 
     #[test]
     fn a_missing_device_is_waited_for() {
-        let rig = Rig::new("missing", Device::Absent);
+        let rig = Rig::new(Device::Absent);
         until("voice", || rig.health() == Health::NoDevice);
         a_while();
         assert_eq!(rig.health(), Health::NoDevice);
@@ -650,7 +677,7 @@ mod tests {
 
     #[test]
     fn the_first_words_wait_for_the_device() {
-        let mut rig = Rig::new("first", Device::Absent);
+        let mut rig = Rig::new(Device::Absent);
         rig.speaker.say("abc", 175);
         a_while();
         assert_eq!(rig.events(), ["queued 1"]);
@@ -662,7 +689,7 @@ mod tests {
 
     #[test]
     fn a_stop_works_while_the_device_is_missing() {
-        let mut rig = Rig::new("stop-missing", Device::Absent);
+        let mut rig = Rig::new(Device::Absent);
         rig.speaker.say("abc", 175);
         // By now the thread is busy with the device.
         a_while();
@@ -682,7 +709,7 @@ mod tests {
             Device::RunsDry,
             Device::Unsure,
         ] {
-            let mut rig = Rig::new("lost", Device::Playing);
+            let mut rig = Rig::new(Device::Playing);
             let hold = rig.sound.hold_words(20);
             rig.speaker.say(&"a".repeat(100), 175);
             hold.wait();
@@ -710,7 +737,7 @@ mod tests {
 
     #[test]
     fn a_gap_in_silence_is_not_a_loss() {
-        let mut rig = Rig::new("gap", Device::Playing);
+        let mut rig = Rig::new(Device::Playing);
         rig.speaker.say("a", 175);
         rig.speaker.wait(LONG);
         rig.sound.set(Device::RunsDry);
@@ -724,7 +751,7 @@ mod tests {
 
     #[test]
     fn words_are_started_only_when_the_device_has_taken_some() {
-        let mut rig = Rig::new("started", Device::Playing);
+        let mut rig = Rig::new(Device::Playing);
         let hold = rig.sound.hold_words(0);
         rig.speaker.say("ab", 175);
         hold.wait();
@@ -736,7 +763,7 @@ mod tests {
 
     #[test]
     fn words_are_finished_only_when_the_device_has_played_them() {
-        let mut rig = Rig::new("finished", Device::Playing);
+        let mut rig = Rig::new(Device::Playing);
         // The device has taken both letters and some silence. It plays a letter
         // only after it got ten more pieces.
         let hold = rig.sound.hold_words(5);
@@ -754,14 +781,10 @@ mod tests {
     #[test]
     fn words_that_make_no_sound_have_failed() {
         for text in [FakeVoice::FAILS, FakeVoice::MUTE] {
-            let mut rig = Rig::new("mute", Device::Playing);
+            let mut rig = Rig::new(Device::Playing);
             rig.speaker.say(text, 175);
             rig.speaker.wait(LONG);
             assert_eq!(rig.events(), ["queued 1", "failed 1"], "{text}");
-            assert_eq!(rig.health(), Health::Failing);
-            rig.speaker.say("a", 175);
-            rig.speaker.wait(LONG);
-            assert_eq!(rig.health(), Health::Working);
         }
     }
 }

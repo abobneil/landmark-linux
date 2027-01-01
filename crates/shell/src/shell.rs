@@ -31,7 +31,8 @@ pub enum Event {
     Left,
     /// The shell's console is in front again after another one was.
     Returned,
-    /// The sound device went away, and is back. The number says which time.
+    /// Words were lost, or the sound device was. Now there is sound again. The
+    /// number is for the speaker.
     SoundReturned(u64),
 }
 
@@ -97,6 +98,11 @@ impl<M: Machine> Shell<M> {
         &self.speaker
     }
 
+    /// Whether the last words were heard to the end.
+    pub fn was_heard(&self) -> bool {
+        self.heard.load(Ordering::Acquire)
+    }
+
     /// Notes the position as one that is safe to come back to.
     pub fn keep_position(&mut self) {
         let unheard = self.unheard().is_some();
@@ -126,7 +132,7 @@ impl<M: Machine> Shell<M> {
                 if !self.away {
                     let words = self.session.where_am_i();
                     self.say(&words);
-                } else if self.greeting.is_none() && !self.heard.load(Ordering::Acquire) {
+                } else if self.greeting.is_none() && !self.was_heard() {
                     // Most likely they say how to come back.
                     let words = self.session.last_words().to_string();
                     self.say(&words);
@@ -182,7 +188,7 @@ impl<M: Machine> Shell<M> {
     }
 
     fn unheard(&mut self) -> Option<&'static str> {
-        if self.heard.load(Ordering::Acquire) {
+        if self.was_heard() {
             self.notice = None;
         }
         self.notice
@@ -190,12 +196,16 @@ impl<M: Machine> Shell<M> {
 
     /// Speaks first, then draws.
     fn say(&mut self, words: &str) {
+        let with_notice;
         let words = match self.unheard() {
             // When words are repeated, it may be part of them.
-            Some(notice) if !words.starts_with(notice) => &format!("{notice} {words}"),
+            Some(notice) if !words.starts_with(notice) => {
+                with_notice = format!("{notice} {words}");
+                self.session.said(&with_notice);
+                &with_notice
+            }
             _ => words,
         };
-        self.session.said(words);
         self.heard = self.speaker.say(words, self.session.rate());
         let place = self.session.place();
         let cursor = self.session.cursor();

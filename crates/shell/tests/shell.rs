@@ -5,7 +5,6 @@ use std::ops::ControlFlow;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,7 +14,7 @@ use headland_shell::picture::Picture;
 use headland_shell::saved::Saved;
 use headland_shell::session::Session;
 use headland_shell::shell::{Event, Machine, Shell};
-use headland_speech::fake::{Device, FakeSound, FakeVoice};
+use headland_speech::fake::{Device, FakeSound, FakeVoice, TempFolder};
 use headland_speech::{Health, Speaker, Trace};
 
 const ESCAPE: u16 = 1;
@@ -24,31 +23,11 @@ const CONTROL: u16 = 29;
 const ALT: u16 = 56;
 const R: u16 = 19;
 const H: u16 = 35;
+const F1: u16 = 59;
 const F2: u16 = 60;
 const END: u16 = 107;
 const DOWN: u16 = 108;
 const INSERT: u16 = 110;
-
-/// A folder that lasts as long as the test.
-struct Folder(PathBuf);
-
-impl Folder {
-    fn new() -> Self {
-        static COUNT: AtomicU32 = AtomicU32::new(0);
-        let number = COUNT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("headland-shell-{}-{number}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        std::fs::create_dir(&path).unwrap();
-        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o700)).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 #[derive(Default)]
 struct Consoles {
@@ -96,12 +75,12 @@ struct Rig<'a> {
     sound: FakeSound,
     consoles: Arc<Mutex<Consoles>>,
     returns: Receiver<Event>,
-    folder: &'a Folder,
+    folder: &'a TempFolder,
 }
 
 impl<'a> Rig<'a> {
-    fn start(folder: &'a Folder, device: Device, in_front: bool) -> Self {
-        let trace = folder.0.join("trace");
+    fn start(folder: &'a TempFolder, device: Device, in_front: bool) -> Self {
+        let trace = folder.join("trace");
         let sound = FakeSound::new(device);
         let (send, returns) = channel();
         let speaker = Speaker::start(
@@ -122,7 +101,7 @@ impl<'a> Rig<'a> {
             trace,
         };
         let session = Session::new(Box::new(Launcher), 1);
-        let saved = Saved::new(Some(&folder.0));
+        let saved = Saved::new(Some(folder));
         Self {
             shell: Shell::start(session, speaker, machine, saved, in_front),
             sound,
@@ -133,7 +112,7 @@ impl<'a> Rig<'a> {
     }
 
     fn texts(&self, event: &str) -> Vec<String> {
-        texts(&self.folder.0.join("trace"), event)
+        texts(&self.folder.join("trace"), event)
     }
 
     fn take(&mut self, event: Event) {
@@ -173,11 +152,43 @@ impl<'a> Rig<'a> {
     }
 }
 
+/// How many pieces of words the device takes before it starts to play them.
+const BUFFER: usize = 10;
+
+impl Rig<'_> {
+    /// Lets the shell hear of each time the sound is back, until there is
+    /// nothing more to hear or the shell would end.
+    fn settle(&mut self) {
+        while let Ok(event) = self.returns.recv_timeout(Duration::from_millis(200))
+            && !self.ends()
+        {
+            self.take(event);
+        }
+    }
+
+    fn ends(&self) -> bool {
+        self.shell.speaker().health() == Health::Broken
+    }
+
+    /// Loses the help in the middle, and nothing after it. The shell does not
+    /// know yet that the sound is back.
+    fn lose_words(&mut self) {
+        let count = self.texts("failed").len();
+        self.sound.set(Device::RunsDryAfter(20));
+        self.press(F1);
+        self.until("loss", |rig| rig.texts("failed").len() > count);
+        self.sound.set(Device::Playing);
+    }
+}
+
+const HERE: &str = "Launcher, list. Notes, 1 of 4.";
+const WAY_BACK: &str = "Text console 2. It does not speak. Press Control Alt F1 to come back.";
+
 const GREETING: &str = "Headland. Launcher. Notes, 1 of 4.";
 
 #[test]
 fn greets_and_answers() {
-    let folder = Folder::new();
+    let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
     rig.press(DOWN);
@@ -186,7 +197,7 @@ fn greets_and_answers() {
 
 #[test]
 fn any_key_stops_speech() {
-    let folder = Folder::new();
+    let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
     for key in [CONTROL, DOWN] {
@@ -203,7 +214,7 @@ fn any_key_stops_speech() {
 
 #[test]
 fn says_where_the_person_is_once_when_sound_returns() {
-    let folder = Folder::new();
+    let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
     let returned = rig.lose_sound();
@@ -227,7 +238,7 @@ fn says_where_the_person_is_once_when_sound_returns() {
 
 #[test]
 fn speaks_of_a_console_only_once_it_is_there() {
-    let folder = Folder::new();
+    let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
     let leave = |rig: &mut Rig| {
@@ -246,7 +257,7 @@ fn speaks_of_a_console_only_once_it_is_there() {
 
     rig.consoles.lock().unwrap().broken = false;
     leave(&mut rig);
-    rig.hears("Text console 2. It does not speak. Press Control Alt F1 to come back.");
+    rig.hears(WAY_BACK);
     assert_eq!(rig.consoles.lock().unwrap().queued_before, 2);
     assert_eq!(rig.consoles.lock().unwrap().shown, [2]);
 
@@ -254,14 +265,11 @@ fn speaks_of_a_console_only_once_it_is_there() {
     for code in [CONTROL, ALT, F2] {
         rig.take(Event::Key { code, down: false });
     }
-    let keys = std::fs::read_to_string(folder.0.join("trace")).unwrap();
+    let keys = std::fs::read_to_string(folder.join("trace")).unwrap();
     rig.press(H);
     rig.take(Event::Left);
     rig.press(H);
-    assert_eq!(
-        std::fs::read_to_string(folder.0.join("trace")).unwrap(),
-        keys
-    );
+    assert_eq!(std::fs::read_to_string(folder.join("trace")).unwrap(), keys);
     rig.take(Event::Returned);
     rig.hears("Launcher, list. Notes, 1 of 4.");
     rig.press(DOWN);
@@ -270,7 +278,7 @@ fn speaks_of_a_console_only_once_it_is_there() {
 
 #[test]
 fn says_again_how_to_come_back_if_that_was_cut_off() {
-    let folder = Folder::new();
+    let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
     let hold = rig.sound.hold_words(2);
@@ -280,11 +288,10 @@ fn says_again_how_to_come_back_if_that_was_cut_off() {
     hold.wait();
     rig.sound.set(Device::Absent);
     drop(hold);
-    let way_back = "Text console 2. It does not speak. Press Control Alt F1 to come back.";
-    rig.until("failure", |rig| rig.texts("failed") == [way_back]);
+    rig.until("failure", |rig| rig.texts("failed") == [WAY_BACK]);
     let returned = rig.lose_sound();
     rig.take(returned);
-    rig.hears(way_back);
+    rig.hears(WAY_BACK);
     // Once it was heard, a person who works there is left in peace.
     let count = rig.texts("queued").len();
     let returned = rig.lose_sound();
@@ -296,7 +303,7 @@ fn says_again_how_to_come_back_if_that_was_cut_off() {
 
 #[test]
 fn keeps_the_greeting_for_a_person_who_is_away() {
-    let folder = Folder::new();
+    let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, false);
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(rig.texts("queued"), [""; 0]);
@@ -306,7 +313,7 @@ fn keeps_the_greeting_for_a_person_who_is_away() {
 
 #[test]
 fn comes_back_after_a_failure_and_says_so() {
-    let folder = Folder::new();
+    let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.press(DOWN);
     drop(rig);
@@ -315,9 +322,9 @@ fn comes_back_after_a_failure_and_says_so() {
 }
 
 /// What systemd does when the shell ends, with a `systemctl` that works or not.
-fn after_shell(folder: &Folder, status: &str, systemctl: &str) -> bool {
-    let fake = folder.0.join("systemctl");
-    let called = folder.0.join("called");
+fn after_shell(folder: &TempFolder, status: &str, systemctl: &str) -> bool {
+    let fake = folder.join("systemctl");
+    let called = folder.join("called");
     let script = format!(
         "#!/bin/sh\necho \"$@\" > {}\n{systemctl}\n",
         called.display()
@@ -328,11 +335,11 @@ fn after_shell(folder: &Folder, status: &str, systemctl: &str) -> bool {
         env!("CARGO_MANIFEST_DIR"),
         "/../../system/usr/lib/headland/after-shell"
     );
-    let path = format!("{}:{}", folder.0.display(), std::env::var("PATH").unwrap());
+    let path = format!("{}:{}", folder.display(), std::env::var("PATH").unwrap());
     Command::new("sh")
         .arg(script)
         .env("PATH", path)
-        .env("RUNTIME_DIRECTORY", &folder.0)
+        .env("RUNTIME_DIRECTORY", &**folder)
         .env("SERVICE_RESULT", "success")
         .env("EXIT_STATUS", status)
         .env_remove("HEADLAND_SHUT_DOWN")
@@ -343,7 +350,7 @@ fn after_shell(folder: &Folder, status: &str, systemctl: &str) -> bool {
 
 #[test]
 fn a_failed_shut_down_is_announced() {
-    let folder = Folder::new();
+    let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.press(END);
     rig.press(ENTER);
@@ -364,8 +371,8 @@ fn a_failed_shut_down_is_announced() {
 }
 
 /// A shell whose computer should be off.
-fn after_failed_shut_down(folder: &Folder) -> Rig<'_> {
-    std::fs::write(folder.0.join("position"), "shutting down\n175\nsettings").unwrap();
+fn after_failed_shut_down(folder: &TempFolder) -> Rig<'_> {
+    std::fs::write(folder.join("position"), "shutting down\n175\nsettings").unwrap();
     Rig::start(folder, Device::Hung, true)
 }
 
@@ -373,7 +380,7 @@ const FAILED: &str = "Shutting down failed. Launcher, list. Settings, 2 of 4.";
 
 #[test]
 fn a_failed_shut_down_is_told_until_it_was_heard() {
-    let folder = Folder::new();
+    let folder = TempFolder::new();
     let mut rig = after_failed_shut_down(&folder);
     let hold = rig.sound.hold_words(3);
     rig.sound.set(Device::Playing);
@@ -394,7 +401,7 @@ fn a_failed_shut_down_is_told_until_it_was_heard() {
 
 #[test]
 fn a_key_does_not_hide_that_shutting_down_failed() {
-    let folder = Folder::new();
+    let folder = TempFolder::new();
     let mut rig = after_failed_shut_down(&folder);
     rig.press(DOWN);
     rig.sound.set(Device::Playing);
@@ -405,7 +412,7 @@ fn a_key_does_not_hide_that_shutting_down_failed() {
 
 #[test]
 fn repeat_says_that_shutting_down_failed() {
-    let folder = Folder::new();
+    let folder = TempFolder::new();
     let mut rig = after_failed_shut_down(&folder);
     rig.sound.set(Device::Playing);
     let words = "Shutting down failed. Launcher. Settings, 2 of 4.";
@@ -428,7 +435,7 @@ fn repeat_says_that_shutting_down_failed() {
 
 #[test]
 fn a_crash_does_not_hide_that_shutting_down_failed() {
-    let folder = Folder::new();
+    let folder = TempFolder::new();
     drop(after_failed_shut_down(&folder));
     let rig = Rig::start(&folder, Device::Playing, true);
     rig.hears("Shutting down failed. Launcher. Notes, 1 of 4.");
@@ -439,11 +446,173 @@ fn systemd_starts_the_shell_again_after_a_failed_shut_down() {
     let unit = include_str!("../../../system/usr/lib/systemd/system/headland-shell.service");
     assert!(unit.contains("\nRestart=always\n"));
     assert!(!unit.contains("RestartPreventExitStatus"));
+    // However often that is.
+    assert!(unit.contains("\nStartLimitIntervalSec=0\n"));
+}
+
+// What happens when words are lost. The rule is at the top of speaker.rs. A
+// letter is one piece, so most words are shorter than 50 pieces and the help is
+// longer. The device that hangs and the voice that fails are in speaker.rs.
+
+#[test]
+fn ends_if_no_words_come_through_and_says_that_it_was_started_again() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::RunsDryAfter(20), true);
+    rig.settle();
+    assert!(rig.ends());
+    assert_eq!(rig.texts("failed"), [GREETING, HERE, HERE, HERE, HERE]);
+    drop(rig);
+    let rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears("Headland restarted. Launcher. Notes, 1 of 4.");
+}
+
+#[test]
+fn a_loss_right_after_the_start_is_like_any_other() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::RunsDryAfter(20), true);
+    rig.until("loss", |rig| rig.texts("failed") == [GREETING]);
+    rig.sound.set(Device::Playing);
+    rig.settle();
+    rig.hears(HERE);
+    assert!(!rig.ends());
+}
+
+#[test]
+fn goes_on_if_only_long_words_are_lost() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::RunsDryAfter(50), true);
+    rig.hears(GREETING);
+    for round in 1..=7 {
+        rig.press(F1);
+        rig.until("loss", |rig| rig.texts("failed").len() == round);
+        rig.settle();
+        rig.hears(HERE);
+    }
+    assert!(!rig.ends());
+}
+
+#[test]
+fn says_once_where_the_person_is_after_a_loss() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    rig.lose_words();
+    rig.settle();
+    rig.hears(HERE);
+    rig.settle();
+    assert_eq!(rig.texts("queued").len(), 3);
+    assert_eq!(rig.shell.speaker().health(), Health::Working);
+}
+
+#[test]
+fn all_is_well_as_soon_as_a_broken_device_plays_again() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    rig.sound.set(Device::Broken);
+    rig.until("no answer", |rig| {
+        rig.shell.speaker().health() == Health::NoAnswer
+    });
+    // Nobody hears these. They were never tried, so they do not count.
+    for _ in 0..8 {
+        rig.press(DOWN);
+    }
+    rig.sound.set(Device::Playing);
+    let returned = rig.returns.recv_timeout(Duration::from_secs(5)).unwrap();
+    rig.until("answer", |rig| {
+        rig.shell.speaker().health() == Health::Working
+    });
+    rig.take(returned);
+    rig.hears("Launcher, list. Shut down, 4 of 4.");
+    assert!(!rig.ends());
+}
+
+#[test]
+fn goes_on_if_the_person_stops_the_words_after_each_loss() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    for round in 1..=7 {
+        rig.lose_words();
+        let hold = rig.sound.hold_words(BUFFER + 2);
+        let returned = rig.returns.recv_timeout(Duration::from_secs(5)).unwrap();
+        rig.take(returned);
+        hold.wait();
+        rig.press(CONTROL);
+        drop(hold);
+        rig.until("stop", |rig| rig.texts("cancelled").len() == round);
+        // The person wants silence, and gets it.
+        rig.settle();
+        assert_eq!(rig.texts("queued").len(), 1 + 2 * round);
+        assert!(!rig.ends());
+    }
+}
+
+#[test]
+fn a_loss_does_not_hinder_a_person_who_goes_through_a_list() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    rig.lose_words();
+    rig.settle();
+    for _ in 0..41 {
+        rig.press(DOWN);
+        assert_eq!(rig.shell.speaker().health(), Health::Working);
+    }
+    rig.hears("Bottom. Shut down, 4 of 4.");
+    assert_eq!(rig.texts("failed").len(), 1);
+}
+
+#[test]
+fn says_long_words_to_the_end_after_a_loss() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    rig.lose_words();
+    rig.settle();
+    rig.press(F1);
+    let help = rig.texts("failed").remove(0);
+    rig.hears(&help);
+    assert!(!rig.ends());
+}
+
+#[test]
+fn waits_for_a_device_however_often_it_goes_away() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    for round in 1..=7 {
+        let hold = rig.sound.hold_words(BUFFER + 2);
+        rig.press(F1);
+        hold.wait();
+        rig.sound.set(Device::Absent);
+        drop(hold);
+        rig.until("loss", |rig| rig.texts("failed").len() == round);
+        let returned = rig.lose_sound();
+        rig.take(returned);
+    }
+    assert!(!rig.ends());
+    rig.press(DOWN);
+    rig.hears("Settings, 2 of 4");
+}
+
+#[test]
+fn ends_as_well_if_the_way_back_from_a_console_does_not_come_through() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    rig.sound.set(Device::RunsDryAfter(20));
+    for code in [CONTROL, ALT, F2] {
+        rig.take(Event::Key { code, down: true });
+    }
+    rig.settle();
+    assert!(rig.ends());
+    assert_eq!(rig.texts("failed"), [WAY_BACK; 5]);
 }
 
 #[test]
 fn a_planned_end_is_not_a_failure() {
-    let folder = Folder::new();
+    let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.press(DOWN);
     drop(rig);

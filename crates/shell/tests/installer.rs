@@ -4,6 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use headland_speech::fake::TempFolder;
+
 fn script(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, PermissionsExt::from_mode(0o755)).unwrap();
@@ -12,7 +14,8 @@ fn script(path: &Path, text: &str) {
 /// Wherever cargo is told to build, an old program must not be installed.
 #[test]
 fn installs_the_program_it_has_just_built() {
-    let folder = std::env::temp_dir().join(format!("headland-installer-{}", std::process::id()));
+    // The installer runs a "local.env" that it finds here.
+    let folder = TempFolder::new();
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     std::fs::create_dir_all(folder.join("target/release")).unwrap();
     std::fs::write(folder.join("target/release/headland-shell"), "old").unwrap();
@@ -20,7 +23,7 @@ fn installs_the_program_it_has_just_built() {
         let copied = Command::new("cp")
             .arg("-r")
             .arg(repository.join(part))
-            .arg(&folder)
+            .arg(&*folder)
             .status();
         assert!(copied.unwrap().success());
     }
@@ -68,5 +71,4 @@ echo new > \"$folder/release/headland-shell\"
         .output()
         .unwrap();
     assert_eq!(program.stdout, b"new\n");
-    std::fs::remove_dir_all(&folder).unwrap();
 }

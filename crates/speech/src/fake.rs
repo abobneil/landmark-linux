@@ -1,12 +1,46 @@
-//! A voice and a sound device for tests.
+//! A voice, a sound device and a folder for tests.
 
 use std::collections::VecDeque;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Deref};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::{NoSound, SAMPLE_RATE, Sound, Voice};
+
+/// A new folder that nobody else can use. It is there as long as this is.
+pub struct TempFolder(PathBuf);
+
+impl TempFolder {
+    #[expect(clippy::new_without_default, reason = "it makes a folder")]
+    pub fn new() -> Self {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("headland-{}-{number}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        // Fails if there is anything of that name.
+        let made = std::fs::DirBuilder::new().mode(0o700).create(&path);
+        made.expect("no folder for the test");
+        Self(path)
+    }
+}
+
+impl Deref for TempFolder {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// The fake voice makes this many samples for each letter.
 const LETTER: usize = SAMPLE_RATE as usize / 200;
@@ -50,9 +84,9 @@ pub enum Device {
     Stalled,
     /// Takes samples, but cannot say how many it has played.
     Unsure,
-    /// Plays silence, and breaks when it gets words.
-    RefusesWords,
     RunsDry,
+    /// Runs dry each time it has taken this many pieces of words.
+    RunsDryAfter(usize),
     Absent,
     Broken,
     /// Never comes back from a call.
@@ -69,6 +103,8 @@ struct State {
     device: Device,
     buffer: VecDeque<i16>,
     heard: Vec<i16>,
+    /// How many pieces of words it has taken since it opened.
+    words: usize,
     /// How many more pieces to take before holding.
     hold_after: Option<usize>,
     /// Whether the words have come from which on the pieces count.
@@ -108,6 +144,7 @@ impl FakeSound {
                 device,
                 buffer: VecDeque::new(),
                 heard: Vec::new(),
+                words: 0,
                 hold_after: None,
                 counting: false,
                 holding: false,
@@ -161,9 +198,12 @@ impl Sound for FakeSound {
                     Device::Absent => return Err(NoSound::Absent),
                     Device::RunsDry => return Err(NoSound::RanDry),
                     Device::Broken => return Err(NoSound::Broken),
-                    Device::RefusesWords if words => return Err(NoSound::Broken),
+                    Device::RunsDryAfter(most) if words && state.words >= most => {
+                        return Err(NoSound::RanDry);
+                    }
                     Device::Hung => {}
                     device => {
+                        state.words += usize::from(words);
                         state.take(samples, device != Device::Stalled);
                         return Ok(());
                     }
@@ -183,7 +223,9 @@ impl Sound for FakeSound {
     }
 
     fn close(&mut self) {
-        self.lock().buffer.clear();
+        let mut state = self.lock();
+        state.buffer.clear();
+        state.words = 0;
     }
 }
 

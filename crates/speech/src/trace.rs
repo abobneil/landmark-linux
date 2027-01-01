@@ -218,7 +218,6 @@ impl Numbers {
         const HEAD: usize = 128;
         const BLOCK: usize = 16 * 1024;
         let mut buffer = [0; BLOCK + HEAD];
-        let mut cut_short = size > 0 && !ends_a_line(file, size)?;
         let mut end = size;
         while end > 0 && self.is_incomplete() {
             // Lines that start between `start` and `end`, and the byte before.
@@ -235,11 +234,7 @@ impl Numbers {
                     _ => continue,
                 };
                 let head = &bytes[begin..length.min(begin + HEAD)];
-                self.read(
-                    head.split(|byte| *byte == b'\n').next().unwrap_or(head),
-                    cut_short,
-                );
-                cut_short = false;
+                self.read(head.split(|byte| *byte == b'\n').next().unwrap_or(head));
                 if !self.is_incomplete() {
                     break;
                 }
@@ -249,19 +244,18 @@ impl Numbers {
         Ok(())
     }
 
-    /// A line that a crash cut short may have lost digits. Its numbers count
-    /// only if they are higher than those before it.
-    fn read(&mut self, head: &[u8], cut_short: bool) {
+    /// A crash can cut a line short in the middle of a number. Such a number
+    /// counts only if it is higher than those before it.
+    fn read(&mut self, head: &[u8]) {
         let head = String::from_utf8_lossy(head);
-        if let Some(seq) = number(&head, "\"seq\":") {
+        if let Some((seq, whole)) = number(&head, "\"seq\":") {
             self.seq = self.seq.max(seq);
-            self.found_seq |= !cut_short;
+            self.found_seq |= whole;
         }
-        if head.contains("\"event\":\"queued\"")
-            && let Some(id) = number(&head, "\"id\":")
-        {
+        // Lines may be missing, so look at the ids of other events as well.
+        if let Some((id, whole)) = number(&head, "\"id\":") {
             self.id = self.id.max(id);
-            self.found_id |= !cut_short;
+            self.found_id |= whole && head.contains("\"event\":\"queued\"");
         }
     }
 }
@@ -272,12 +266,13 @@ fn ends_a_line(file: &File, size: u64) -> io::Result<bool> {
     Ok(last == *b"\n")
 }
 
-/// The number behind the first `label`. The text comes last in a line and
-/// could contain anything.
-fn number(line: &str, label: &str) -> Option<u64> {
+/// The number behind the first `label`, and whether all of it is there. The
+/// text comes last in a line and could contain anything.
+fn number(line: &str, label: &str) -> Option<(u64, bool)> {
     let digits = &line[line.find(label)? + label.len()..];
     let end = digits.find(|c: char| !c.is_ascii_digit());
-    digits[..end.unwrap_or(digits.len())].parse().ok()
+    let number = digits[..end.unwrap_or(digits.len())].parse().ok()?;
+    Some((number, end.is_some()))
 }
 
 fn quote(text: &str) -> String {
@@ -312,22 +307,16 @@ pub fn monotonic_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::TempFolder;
     use std::path::PathBuf;
 
     /// A trace file in a folder of its own.
-    struct TempFile(PathBuf);
+    struct TempFile(PathBuf, TempFolder);
 
     impl TempFile {
-        fn new(name: &str) -> Self {
-            let folder = format!("headland-trace-{}-{name}", std::process::id());
-            let folder = std::env::temp_dir().join(folder);
-            std::fs::create_dir(&folder).unwrap();
-            std::fs::set_permissions(&folder, Permissions::from_mode(0o700)).unwrap();
-            Self(folder.join("trace"))
-        }
-
-        fn folder(&self) -> &Path {
-            self.0.parent().unwrap()
+        fn new() -> Self {
+            let folder = TempFolder::new();
+            Self(folder.join("trace"), folder)
         }
 
         /// The file with the times taken out, because they differ on every run.
@@ -344,15 +333,9 @@ mod tests {
         }
     }
 
-    impl Drop for TempFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(self.folder());
-        }
-    }
-
     #[test]
     fn writes_the_agreed_lines() {
-        let file = TempFile::new("lines");
+        let file = TempFile::new();
         let trace = Trace::to_file(&file.0).unwrap();
         trace.speech(SpeechEvent::Queued, 7, "Notes, 1 of 4");
         trace.key("down");
@@ -369,7 +352,7 @@ mod tests {
 
     #[test]
     fn carries_on_after_a_restart() {
-        let file = TempFile::new("restart");
+        let file = TempFile::new();
         Trace::to_file(&file.0)
             .unwrap()
             .speech(SpeechEvent::Queued, 41, r#"odd "id":999"#);
@@ -383,7 +366,7 @@ mod tests {
     /// are read.
     #[test]
     fn finds_the_numbers_wherever_they_are() {
-        let file = TempFile::new("blocks");
+        let file = TempFile::new();
         let trace = Trace::to_file(&file.0).unwrap();
         trace.speech(SpeechEvent::Queued, 1, "a");
         trace.speech(SpeechEvent::Queued, 41, "b");
@@ -409,9 +392,14 @@ mod tests {
 
     #[test]
     fn a_line_cut_short_does_not_lead_to_a_number_twice() {
-        let file = TempFile::new("cut");
+        let file = TempFile::new();
         for (cut, seq, id) in [
             ("{\"seq\":1", 11, 9),
+            (
+                "{\"seq\":12,\"t_ms\":1,\"event\":\"queued\",\"id\":1",
+                12,
+                9,
+            ),
             (
                 "{\"seq\":12,\"t_ms\":1,\"event\":\"queued\",\"id\":10",
                 12,
@@ -420,15 +408,18 @@ mod tests {
         ] {
             let whole = "{\"seq\":11,\"t_ms\":1,\"event\":\"queued\",\"id\":9,\"text\":\"a\"}\n";
             std::fs::write(&file.0, format!("{whole}{cut}")).unwrap();
-            let trace = Trace::to_file(&file.0).unwrap();
-            assert_eq!(trace.last_id(), id);
-            assert_eq!(trace.open.as_ref().unwrap().lock().unwrap().seq, seq);
+            // The second start finds the line ended, and still cut short.
+            for _ in 0..2 {
+                let trace = Trace::to_file(&file.0).unwrap();
+                assert_eq!(trace.last_id(), id);
+                assert_eq!(trace.open.as_ref().unwrap().lock().unwrap().seq, seq);
+            }
         }
     }
 
     #[test]
     fn closes_an_old_file_to_others() {
-        let file = TempFile::new("rights");
+        let file = TempFile::new();
         std::fs::write(&file.0, "").unwrap();
         std::fs::set_permissions(&file.0, Permissions::from_mode(0o644)).unwrap();
         Trace::to_file(&file.0).unwrap();
@@ -438,7 +429,7 @@ mod tests {
 
     #[test]
     fn does_not_follow_a_link() {
-        let (target, link) = (TempFile::new("target"), TempFile::new("link"));
+        let (target, link) = (TempFile::new(), TempFile::new());
         std::fs::write(&target.0, "").unwrap();
         std::os::unix::fs::symlink(&target.0, &link.0).unwrap();
         assert!(Trace::to_file(&link.0).is_err());
@@ -446,14 +437,14 @@ mod tests {
 
     #[test]
     fn needs_a_folder_that_others_cannot_change() {
-        let file = TempFile::new("folder");
-        std::fs::set_permissions(file.folder(), Permissions::from_mode(0o770)).unwrap();
+        let file = TempFile::new();
+        std::fs::set_permissions(&*file.1, Permissions::from_mode(0o770)).unwrap();
         assert!(Trace::to_file(&file.0).is_err());
     }
 
     #[test]
     fn does_not_wait_for_a_pipe_in_place_of_the_full_file() {
-        let file = TempFile::new("pipe");
+        let file = TempFile::new();
         let made = std::process::Command::new("mkfifo")
             .arg(set_aside(&file.0))
             .status();
@@ -463,7 +454,7 @@ mod tests {
 
     #[test]
     fn stops_at_the_limit_if_the_full_file_cannot_be_set_aside() {
-        let file = TempFile::new("limit");
+        let file = TempFile::new();
         let trace = Trace::to_file(&file.0).unwrap();
         std::fs::create_dir_all(set_aside(&file.0).join("in the way")).unwrap();
         trace.speech(SpeechEvent::Queued, 1, &"a".repeat(FULL as usize));
@@ -477,7 +468,7 @@ mod tests {
 
     #[test]
     fn sets_a_full_file_aside() {
-        let file = TempFile::new("full");
+        let file = TempFile::new();
         let trace = Trace::to_file(&file.0).unwrap();
         trace.speech(SpeechEvent::Queued, 7, &"a".repeat(FULL as usize));
         trace.key("down");

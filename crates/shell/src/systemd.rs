@@ -6,13 +6,16 @@ use std::os::unix::net::UnixDatagram;
 use headland_speech::Health;
 
 /// What to tell systemd. Without "READY" and "WATCHDOG" it starts the shell
-/// again: at first after TimeoutStartSec, later after WatchdogSec.
+/// again: at first after TimeoutStartSec, later after WatchdogSec. The rule is
+/// at the top of speaker.rs.
 pub fn report(health: Health) -> &'static str {
     match health {
         Health::Working => "READY=1\nWATCHDOG=1\nSTATUS=Speaking",
         // Starting again would not bring a device.
         Health::NoDevice => "READY=1\nWATCHDOG=1\nSTATUS=Silent: waiting for a sound device",
-        Health::Failing => "STATUS=Silent: the voice or the sound device is not working",
+        Health::NoAnswer | Health::Broken => {
+            "STATUS=Silent: the voice or the sound device is not working"
+        }
     }
 }
 
@@ -28,11 +31,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_failing_shell_lets_the_watchdog_run_out() {
+    fn without_an_answer_the_watchdog_runs_out() {
         for (health, well) in [
             (Health::Working, true),
             (Health::NoDevice, true),
-            (Health::Failing, false),
+            (Health::NoAnswer, false),
         ] {
             assert_eq!(report(health).contains("WATCHDOG=1"), well, "{health:?}");
             assert_eq!(report(health).contains("READY=1"), well, "{health:?}");

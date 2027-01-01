@@ -61,7 +61,7 @@ fn main() {
         let session = Session::new(Box::new(Launcher), 1);
         let shell = Shell::start(session, speaker, NoConsole, Saved::new(None), true);
         shell.speaker().wait(Duration::from_secs(15));
-        exit(i32::from(shell.speaker().health() != Health::Working));
+        exit(i32::from(!shell.was_heard()));
     }
     let console = Console::take_over().expect("no text console on standard input");
     let number = console.number();
@@ -88,7 +88,12 @@ fn main() {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => exit(1),
         }
-        systemd::notify(systemd::report(shell.speaker().health()));
+        let health = shell.speaker().health();
+        if health == Health::Broken {
+            eprintln!("words fail again and again");
+            exit(1);
+        }
+        systemd::notify(systemd::report(health));
         // The place has proved safe to come back to, even if no key was pressed.
         if started.elapsed() > Duration::from_secs(10) {
             shell.keep_position();
