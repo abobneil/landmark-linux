@@ -1,6 +1,6 @@
 # Headland design
 
-This document records the design agreed for Headland in January 2027. Nothing described here is built yet. It says what Headland is meant to be, what has been decided, and what is still open.
+This document records the design agreed for Headland in January 2027. A first speaking shell exists, and most of what is described here is not built yet. It says what Headland is meant to be, what has been decided, and what is still open.
 
 ## The principle
 

@@ -1,6 +1,6 @@
 # Contributing to Headland
 
-Thank you for wanting to help. Headland is at the planning stage, so there is no code to build yet. What the project needs most right now is experience and ideas.
+Thank you for wanting to help. Headland is at an early stage: a first speaking shell starts on a test computer, and no app is built yet. What the project needs most right now is experience and ideas.
 
 ## Who we want to hear from
 
@@ -47,7 +47,21 @@ Changes to the documents in this repository are welcome as pull requests.
 3. Keep each pull request to one subject.
 4. In the description, say what you changed and why. If the change affects something a person will hear, feel or see, say how you checked it, including which screen reader, braille display or magnifier you used. A new pull request starts with headings for these and a short checklist.
 
-This section will grow once there is code to build and test.
+## Building and testing the shell
+
+The shell is written in Rust and runs on Debian 13. On Debian 13 you need `gcc`, `pkgconf`, `libasound2-dev` and `libespeak-ng-dev`, and Rust from [rustup](https://rustup.rs). On another system with `apt` and `bubblewrap`, put `tools/debian-13.sh` in front of each `cargo` command, and it will fetch what is missing into `/var/tmp`.
+
+- `cargo test` runs all tests. They need no sound hardware. The tests in `crates/shell/tests/spoken_words.rs` press keys and check the exact words that are spoken. A change to what a person hears belongs in those tests.
+- `cargo fmt --check` and `cargo clippy --all-targets` must pass too.
+- `HEADLAND_TARGET=user@computer tools/install.sh` builds the shell and installs it on a Debian 13 computer over SSH. That computer then starts straight into Headland, so use one that is meant for testing. The top of the script lists the settings and how to remove the shell again.
+
+The code has three parts:
+
+- `crates/structure` says what a place contains and what can be done there. It knows nothing about sound or pictures.
+- `crates/speech` holds the speech queue, the voice and the sound device.
+- `crates/shell` holds the launcher, the keys, the words made from the structure, and the picture made from the same structure.
+
+What Headland installs on a computer is in `system`, laid out as it is there.
 
 ## How we treat each other
 

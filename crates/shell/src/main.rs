@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use headland_shell::keys::Keyboard;
 use headland_shell::launcher::Launcher;
@@ -69,6 +69,7 @@ fn run(speaker: Speaker, screen: Screen) {
         exit(1);
     });
     systemd::notify("READY=1");
+    let started = Instant::now();
     loop {
         match inputs.recv_timeout(Duration::from_secs(1)) {
             Ok(input) => shell.take(input),
@@ -78,6 +79,10 @@ fn run(speaker: Speaker, screen: Screen) {
         // If this or the speech thread hangs, systemd starts the shell again.
         if shell.speaker.is_alive() {
             systemd::notify("WATCHDOG=1");
+        }
+        // The place has proved safe to come back to, even if no key was pressed.
+        if started.elapsed() > Duration::from_secs(10) {
+            shell.saved.keep(&shell.session.save());
         }
     }
 }
@@ -164,9 +169,9 @@ impl Saved {
         }
     }
 
-    /// The position before a failure, or nothing after a normal start. It can
-    /// be had once: if going back there is what fails, the next start is at
-    /// the launcher.
+    /// The position before a failure, or nothing after a normal start. Taking
+    /// it empties the file until `keep`: if going back there is what fails, the
+    /// next start is at the launcher.
     fn take(&mut self) -> Option<String> {
         let path = self.path.as_ref()?;
         let position = std::fs::read_to_string(path).ok();

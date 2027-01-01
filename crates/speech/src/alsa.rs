@@ -1,7 +1,7 @@
 //! The sound device, through ALSA.
 
 use alsa::pcm::{Access, Format, HwParams, PCM};
-use alsa::{Direction, ValueOr};
+use alsa::{Direction, Output, ValueOr};
 
 use crate::{SAMPLE_RATE, Sound};
 
@@ -29,6 +29,9 @@ impl AlsaSound {
     }
 
     fn open(&self) -> alsa::Result<PCM> {
+        // While the sound card is missing the library would print two lines for
+        // every try. Errors still come back as results.
+        let _quiet = Output::local_error_handler()?;
         let device = PCM::new(&self.name, Direction::Playback, false)?;
         {
             let wanted = HwParams::any(&device)?;
@@ -64,7 +67,10 @@ impl AlsaSound {
             match output.writei(left) {
                 Ok(count) => left = &left[count..],
                 // The device ran dry or slept. Carry on where we were.
-                Err(error) => device.try_recover(error, true)?,
+                Err(error) => {
+                    eprintln!("sound device {} was interrupted: {error}", self.name);
+                    device.try_recover(error, true)?;
+                }
             }
         }
         Ok(())

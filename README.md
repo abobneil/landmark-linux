@@ -2,7 +2,7 @@
 
 # Headland
 
-An operating system designed for people who cannot see, where the person at the keyboard, the people they trust and AI agents can all work on the same computer together. It is built on Linux and is at the planning stage.
+An operating system designed for people who cannot see, where the person at the keyboard, the people they trust and AI agents can all work on the same computer together. It is built on Linux and is at an early stage.
 
 ## The idea
 
@@ -28,7 +28,7 @@ People who are not technical, people who have recently lost their sight and peop
 
 ## What it does not do yet
 
-- There is nothing to download. Headland is at the planning stage.
+- There is nothing to download. So far a first speaking shell starts on a test computer, with a launcher and no apps.
 - Speech comes first. Braille output is part of the design, but Headland will not claim braille works until a braille user has tested it.
 - Magnification and other low-vision features are not part of the first release.
 - No computer's firmware speaks today, so installing Headland needs a sighted person once, to change firmware settings.

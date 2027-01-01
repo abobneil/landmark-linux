@@ -247,9 +247,10 @@ fn paint(rows: &[Row]) -> String {
             Style::Current => "\x1b[0;30;43m",
             Style::Caption => "\x1b[0;33;40m",
         };
-        out += &row.text;
-        // Clears the rest of the row in the same color.
+        // Fills the row with its color first. Afterwards would be too late: when
+        // the text fills the row, the cursor stays on its last letter.
         out += "\x1b[K";
+        out += &row.text;
     }
     out
 }
@@ -257,6 +258,16 @@ fn paint(rows: &[Row]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clears_a_row_before_writing_it() {
+        let text = "a full row".to_string();
+        let row = Row {
+            text,
+            style: Style::Caption,
+        };
+        assert!(paint(&[row]).ends_with("\x1b[0;33;40m\x1b[Ka full row"));
+    }
 
     #[test]
     fn decodes_short_and_long_key_codes() {
