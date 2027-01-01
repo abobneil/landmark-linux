@@ -48,6 +48,8 @@ rm event.c fifo.c espeak_command.c klatt.c sPlayer.c compilembrola.c mbrowrap.c 
 # The shell holds the files of the voice. The two names that begin with headland
 # are its functions, in place of fopen and of the library's own GetFileLength.
 sed -i 's/^int GetFileLength(/int unused_length(/' common.c
+# It looks for a locale on the computer, but knows letters without one.
+sed -i 's/setlocale(LC_CTYPE, "C.UTF-8")/"C"/' speech.c
 cp "$tree"/work/sonic/sonic.[ch] .
 printf '%s\0' *.c ../ucd-tools/src/*.c | xargs -0 -P "$(nproc)" -n 1 gcc -c $flags -w -fwrapv \
     -DLIBESPEAK_NG_EXPORT=1 -Dfopen=headland_voice_open -DGetFileLength=headland_voice_length \

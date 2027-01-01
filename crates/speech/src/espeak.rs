@@ -209,10 +209,7 @@ mod tests {
         assert!(normal > SAMPLE_RATE as usize / 2, "only {normal} samples");
         assert!(length(&mut voice, "Settings, 2 of 4", 350) < normal * 7 / 10);
 
-        // Letters beyond ASCII are letters, not symbols to be read out, also on
-        // a computer without locales.
-        // SAFETY: the name is a valid text, and no other test uses a locale.
-        unsafe { libc::setlocale(libc::LC_ALL, c"C".as_ptr()) };
+        // Letters beyond ASCII are letters, not symbols to be read out.
         let accent = length(&mut voice, "café", 175);
         let plain = length(&mut voice, "cafay", 175);
         assert!(accent < plain * 5 / 4, "{accent}, {plain}");
