@@ -59,7 +59,7 @@ It waits for its turn if someone else is using the laptop. It prints the checksu
 
 The exit code is 0 when everything passed, 1 when a test failed and 2 for a rig problem.
 
-Each run leaves a folder in `results/`, which git ignores. A failed test keeps its speech trace, its sound recording, a picture of the screen and `timeline.json`, which says where in the recording each event of the trace belongs.
+Each run leaves a folder in `results/`, which git ignores. A failed test keeps its speech trace, its sound recording, a picture of the screen and `timeline.json`, which says where in the recording each event of the trace belongs. After the last test the rig also saves a picture of the screen, `screen-1.png`. Nobody checks it unless you look.
 
 ## What is needed
 
@@ -103,4 +103,4 @@ The rig asks the laptop for the time all through a test and trusts the fastest a
 
 - The sound is taken from the HDMI port. The laptop's own speakers and headphone socket are not tested.
 - It shows that the sound is that of the right words, not that they are pleasant or easy to understand. That is for a blind tester to judge.
-- The picture on the screen is saved for failed tests but not checked.
+- The picture on the screen is saved but not checked.

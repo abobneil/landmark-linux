@@ -12,7 +12,7 @@ import time
 import wave
 from pathlib import Path
 
-from . import RigError, config, script, sound, standin
+from . import RigError, capture, config, script, sound, standin
 from .keyboard import Keyboard
 from .runner import Runner
 from .target import Target
@@ -163,6 +163,9 @@ def main():
                 for test in tests:
                     report.run(runner, test, test.name + suffix)
                 ok = not any(r.failures for r in report.results)
+                # Nothing checks the picture. It is there for somebody to look at.
+                if not capture.screenshot(settings["HEADLAND_KVM_VIDEO"], results / f"screen-{number}.png"):
+                    report.say("note: no screenshot, the KVM's video is busy or missing")
         passed = sum(not r.failures for r in report.results)
         if options.prove:
             report.say("The rig caught every mistake." if ok else "THE RIG MISSED SOMETHING: see above.")
