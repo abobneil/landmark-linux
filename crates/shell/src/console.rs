@@ -235,8 +235,9 @@ impl Screen {
     }
 }
 
-/// With more rows than this, the letters are too small.
-const MOST_ROWS: usize = 24;
+/// With more rows than this, the letters are too small. It gives letters of 32
+/// by 64 dots on a screen with 768 or 1080 lines, and of 64 by 128 with 2160.
+const MOST_ROWS: usize = 20;
 
 /// Enlarging the letters can fail while the display driver loads.
 const FONT_TRIES: u32 = 20;
@@ -260,7 +261,7 @@ fn draw(inbox: &Receiver<Picture>) {
         let resized = now != size;
         size = now;
         if resized && now.1 > MOST_ROWS {
-            match enlarge_letters(now.1.div_ceil(MOST_ROWS)) {
+            match enlarge_letters() {
                 Ok(()) => size = screen_size(),
                 Err(error) => {
                     failures += 1;
@@ -312,16 +313,23 @@ struct Letters {
     data: *mut u8,
 }
 
-/// Asks the kernel for its largest letters, 16 by 32 dots, and makes each dot
-/// of them `times` as wide and high. Without those it takes the letters in use.
-fn enlarge_letters(times: usize) -> io::Result<()> {
+/// The largest letters that the kernel knows have 64 by 128 dots, and there
+/// are at most 512 of them.
+const MOST_WIDTH: usize = 64;
+const MOST_HEIGHT: usize = 128;
+const MOST_LETTERS: usize = 512;
+
+/// Asks the kernel for its own largest letters, 16 by 32 dots, and enlarges
+/// them until few enough rows fit on the screen. Without those it takes the
+/// letters in use.
+fn enlarge_letters() -> io::Result<()> {
     const LARGEST: &CStr = c"TER16x32";
-    let letters = |operation, width, height, count, data| {
+    let letters = |operation, width: usize, height: usize, count, data| {
         let mut letters = Letters {
             operation,
             flags: 0,
-            width,
-            height,
+            width: width as c_uint,
+            height: height as c_uint,
             count,
             data,
         };
@@ -332,33 +340,46 @@ fn enlarge_letters(times: usize) -> io::Result<()> {
     };
     let name = LARGEST.as_ptr() as *mut u8;
     let _ = letters(KD_FONT_OP_SET_DEFAULT, 0, 0, 0, name);
+    let times = screen_size().1.div_ceil(MOST_ROWS);
 
-    // The largest that the kernel knows: 512 letters of 64 by 128 dots.
-    let mut dots = vec![0; 512 * 64 / 8 * 128];
-    let now = letters(KD_FONT_OP_GET_TALL, 64, 128, 512, dots.as_mut_ptr())?;
+    let mut dots = vec![0; MOST_LETTERS * MOST_WIDTH / 8 * MOST_HEIGHT];
+    let now = letters(
+        KD_FONT_OP_GET_TALL,
+        MOST_WIDTH,
+        MOST_HEIGHT,
+        MOST_LETTERS as c_uint,
+        dots.as_mut_ptr(),
+    )?;
     let (width, height) = (now.width as usize, now.height as usize);
-    let times = times.min(64 / width).min(128 / height);
-    let mut large = enlarge(&dots, width, height * now.count as usize, times);
+    let times = times.min(MOST_WIDTH / width).min(MOST_HEIGHT / height);
+    let mut large = enlarge(&dots, width, height, now.count as usize, times);
     letters(
         KD_FONT_OP_SET_TALL,
-        (width * times) as c_uint,
-        (height * times) as c_uint,
+        width * times,
+        height * times,
         now.count,
         large.as_mut_ptr(),
     )?;
     Ok(())
 }
 
-/// Each row of dots is a number of whole bytes, and the top bit is on the left.
-fn enlarge(dots: &[u8], width: usize, rows: usize, times: usize) -> Vec<u8> {
+/// Takes letters as the kernel gives them and returns them as it wants them.
+///
+/// A row of dots is a number of whole bytes, and the top bit is on the left.
+/// The kernel gives every letter as much room as was asked for, `MOST_HEIGHT`
+/// rows, however few of them it uses. It wants them back without gaps.
+fn enlarge(dots: &[u8], width: usize, height: usize, count: usize, times: usize) -> Vec<u8> {
     let (from, to) = (width.div_ceil(8), (width * times).div_ceil(8));
-    let mut large = vec![0; to * rows * times];
-    for (row, out) in large.chunks_mut(to).enumerate() {
-        let line = &dots[row / times * from..];
-        for x in 0..width * times {
-            let old = x / times;
-            if line[old / 8] & (0x80 >> (old % 8)) != 0 {
-                out[x / 8] |= 0x80 >> (x % 8);
+    let mut large = vec![0; to * height * times * count];
+    let old_letters = dots.chunks(from * MOST_HEIGHT);
+    for (old, new) in old_letters.zip(large.chunks_mut(to * height * times)) {
+        for (y, row) in new.chunks_mut(to).enumerate() {
+            let old_row = &old[y / times * from..];
+            for x in 0..width * times {
+                let old_x = x / times;
+                if old_row[old_x / 8] & (0x80 >> (old_x % 8)) != 0 {
+                    row[x / 8] |= 0x80 >> (x % 8);
+                }
             }
         }
     }
@@ -403,13 +424,37 @@ mod tests {
         assert!(paint(&[row]).ends_with("\x1b[0;33;40m\x1b[Ka full row"));
     }
 
+    /// Three letters, ten dots wide and two high, in the rooms of 128 rows in
+    /// which the kernel gives them.
     #[test]
-    fn enlarges_letters() {
-        // Two rows of a letter ten dots wide.
-        let dots = [0b1000_0001, 0b0100_0000, 0b0000_0010, 0b1000_0000];
-        let row = [0b1100_0000, 0b0000_0011, 0b0011_0000];
-        let next = [0b0000_0000, 0b0000_1100, 0b1100_0000];
-        assert_eq!(enlarge(&dots, 10, 2, 2), [row, row, next, next].concat());
+    fn enlarges_every_letter() {
+        let old = [
+            [0b1000_0001, 0b0100_0000, 0b0000_0010, 0b1000_0000],
+            [0b0000_0000, 0b0000_0000, 0b1111_1111, 0b1100_0000],
+            [0b0100_0000, 0b0100_0000, 0b0000_0001, 0b0000_0000],
+        ];
+        // Each row twice, and each dot twice as wide.
+        let new = [
+            [
+                [0b1100_0000, 0b0000_0011, 0b0011_0000],
+                [0, 0b0000_1100, 0b1100_0000],
+            ],
+            [[0, 0, 0], [0b1111_1111, 0b1111_1111, 0b1111_0000]],
+            [[0b0011_0000, 0, 0b0011_0000], [0, 0b0000_0011, 0]],
+        ];
+        let mut dots = vec![0; MOST_LETTERS * MOST_WIDTH / 8 * MOST_HEIGHT];
+        for (room, letter) in dots.chunks_mut(2 * 128).zip(old) {
+            room[..4].copy_from_slice(&letter);
+        }
+        let large = enlarge(&dots, 10, 2, 3, 2);
+        assert_eq!(large.len(), 3 * 4 * 3);
+        for (index, (letter, [top, bottom])) in large.chunks(4 * 3).zip(new).enumerate() {
+            assert_eq!(
+                letter,
+                [top, top, bottom, bottom].concat(),
+                "letter {index}"
+            );
+        }
     }
 
     #[test]
