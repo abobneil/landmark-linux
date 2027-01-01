@@ -1,0 +1,13 @@
+#!/bin/sh
+# systemd runs this as root each time the shell has ended. It is the only
+# thing the shell can ask of root: to shut down.
+
+# After a failure the position stays, so that the shell can go back to it.
+if [ "$SERVICE_RESULT" = success ]; then
+    rm -f /run/headland/position
+fi
+
+# A test machine without anyone near its power button sets this to "reboot".
+if [ "$EXIT_STATUS" = 10 ]; then
+    systemctl --no-block "${HEADLAND_SHUT_DOWN:-poweroff}"
+fi

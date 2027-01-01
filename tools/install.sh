@@ -1,0 +1,88 @@
+#!/bin/bash
+# Builds Headland's shell and installs it on a Debian 13 computer over SSH.
+#
+#   HEADLAND_TARGET=user@computer tools/install.sh
+#   HEADLAND_TARGET=user@computer tools/install.sh --remove
+#
+# The user needs sudo without a password. The computer then starts straight
+# into the shell on the first text console; Ctrl+Alt+F2 is still a login.
+#
+# Settings, from the environment or from the ignored file local.env:
+#   HEADLAND_TARGET        where to install
+#   HEADLAND_SSH           how to reach it, if not plain "ssh"
+#   HEADLAND_CARGO         how to build, if not plain "cargo", for example
+#                          "tools/debian-13.sh cargo"
+# These are written to /etc/headland/shell.env on the computer, if set:
+#   HEADLAND_AUDIO_DEVICE  ALSA device, such as plughw:0,3
+#   HEADLAND_SPEECH_TRACE  record everything spoken and typed in this file
+#   HEADLAND_SHUT_DOWN     "reboot" on a test machine that nobody can turn on
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [ -f local.env ]; then
+    set -a; . ./local.env; set +a
+fi
+: "${HEADLAND_TARGET:?set HEADLAND_TARGET to user@computer}"
+read -ra ssh <<< "${HEADLAND_SSH:-ssh}"
+read -ra cargo <<< "${HEADLAND_CARGO:-cargo}"
+
+if [ "${1:-}" = --remove ]; then
+    "${ssh[@]}" "$HEADLAND_TARGET" sudo sh << 'REMOTE'
+systemctl disable --now headland-shell.service
+rm -rf /usr/lib/headland /etc/headland /run/headland
+rm -f /usr/lib/systemd/system/headland-shell.service /usr/lib/sysusers.d/headland.conf \
+    /usr/lib/sysctl.d/90-headland.conf /usr/lib/systemd/system.conf.d/90-headland.conf
+systemctl unmask getty@tty1.service
+systemctl daemon-reload
+systemctl start getty@tty1.service
+REMOTE
+    exit
+fi
+
+"${cargo[@]}" build --release --locked
+staging=$(mktemp -d)
+trap 'rm -rf "$staging"' EXIT
+cp -r system/. "$staging"
+install -m 755 "${CARGO_TARGET_DIR:-target}/release/headland-shell" "$staging/usr/lib/headland/"
+
+# A program built on a newer system than Debian 13 would not start there.
+needs=$(grep -ao 'GLIBC_2\.[0-9]*' "$staging/usr/lib/headland/headland-shell" | sort -Vu | tail -1)
+if [ "$(printf '%s\n' "$needs" GLIBC_2.41 | sort -V | tail -1)" != GLIBC_2.41 ]; then
+    echo "The program needs $needs, and Debian 13 has 2.41. Build it with tools/debian-13.sh." >&2
+    exit 1
+fi
+
+mkdir -p "$staging/etc/headland"
+for name in HEADLAND_AUDIO_DEVICE HEADLAND_SPEECH_TRACE HEADLAND_SHUT_DOWN; do
+    if [ -n "${!name:-}" ]; then
+        echo "$name=${!name}"
+    fi
+done > "$staging/etc/headland/shell.env"
+
+# One connection carries the script and the files. bash takes its script from a
+# pipe byte by byte, and the braces make it read the whole script before tar
+# takes the rest of the input. Other shells read ahead and would lose files.
+{
+    cat << 'REMOTE'
+{
+set -e
+files=$(mktemp -d)
+tar -xz -C "$files"
+packages="libespeak-ng1 espeak-ng-data libasound2t64 kbd console-setup-linux"
+dpkg -s $packages > /dev/null 2>&1 || {
+    apt-get update -q
+    DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends $packages
+} < /dev/null
+cp -r --remove-destination "$files/." /
+rm -r "$files"
+systemctl daemon-reload
+systemd-sysusers headland.conf
+sysctl -q -p /usr/lib/sysctl.d/90-headland.conf
+systemctl mask --now getty@tty1.service
+systemctl enable headland-shell.service
+systemctl restart headland-shell.service
+systemctl --no-pager --lines=5 status headland-shell.service
+exit
+}
+REMOTE
+    tar -cz --owner=0 --group=0 -C "$staging" .
+} | "${ssh[@]}" "$HEADLAND_TARGET" sudo bash

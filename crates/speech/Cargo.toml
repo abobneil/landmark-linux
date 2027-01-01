@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+alsa = "0.12"
 libc.workspace = true
 
 [lints]

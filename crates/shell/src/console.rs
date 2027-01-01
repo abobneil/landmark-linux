@@ -1,0 +1,269 @@
+//! The keyboard and the screen of a Linux text console.
+//!
+//! A text console is the simplest display that can show large, high-contrast
+//! text: no graphics stack, and it works on every computer Linux starts on.
+//! The kernel also joins all keyboards into one stream and gives it only to
+//! the console in front, so the shell never hears keys meant for another.
+
+use std::fs::File;
+use std::io::{self, Read, Seek, Write};
+use std::os::fd::{AsFd, AsRawFd, RawFd};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread;
+use std::time::Duration;
+
+use headland_shell::picture::{Picture, Row, Style};
+
+// From linux/kd.h and linux/vt.h.
+const KDSKBMODE: libc::c_ulong = 0x4B45;
+const K_MEDIUMRAW: libc::c_ulong = 2;
+const VT_ACTIVATE: libc::c_ulong = 0x5606;
+
+/// The kernel writes the name of the console in front here, such as "tty1".
+const FRONT: &str = "/sys/class/tty/tty0/active";
+
+pub enum Input {
+    Key {
+        code: u16,
+        down: bool,
+    },
+    /// This console is in front again after another one was.
+    Returned,
+}
+
+/// Takes over the console on standard input. Without it there is no keyboard.
+pub fn take_over() -> io::Result<()> {
+    let console = io::stdin().as_raw_fd();
+    // SAFETY: the calls get a valid file descriptor and a termios that lives
+    // long enough. Whatever they change, systemd puts back (TTYReset=).
+    unsafe {
+        let mut mode: libc::termios = std::mem::zeroed();
+        check(libc::tcgetattr(console, &mut mode))?;
+        libc::cfmakeraw(&mut mode);
+        // Keep turning "\n" into a new line for anything else that writes here.
+        mode.c_oflag |= libc::OPOST | libc::ONLCR;
+        check(libc::tcsetattr(console, libc::TCSANOW, &mode))?;
+        // Medium raw: every key going down and up, as Linux key codes.
+        check(libc::ioctl(console, KDSKBMODE, K_MEDIUMRAW))
+    }
+}
+
+/// Brings another console to the front.
+pub fn show(number: u8) -> io::Result<()> {
+    // SAFETY: a valid file descriptor and a plain number.
+    check(unsafe { libc::ioctl(libc::STDIN_FILENO, VT_ACTIVATE, libc::c_ulong::from(number)) })
+}
+
+fn check(result: libc::c_int) -> io::Result<()> {
+    if result < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Sends input until the console is gone.
+pub fn read_input<T>(send: Sender<T>, wrap: fn(Input) -> T) -> io::Result<()> {
+    // Not io::stdin(), whose own buffer could hold keys that poll() can't see.
+    let mut keys = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let mut front = File::open(FRONT)?;
+    let own = front_name(&mut front)?;
+    let mut in_front = true;
+    let mut decoder = Decoder::default();
+    loop {
+        let mut wait = [poll_for(keys.as_raw_fd(), libc::POLLIN), {
+            // A change in this kind of file counts as an exception.
+            poll_for(front.as_raw_fd(), libc::POLLPRI)
+        }];
+        // SAFETY: `wait` is a valid array of its stated length.
+        if unsafe { libc::poll(wait.as_mut_ptr(), wait.len() as libc::nfds_t, -1) } < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if wait[1].revents != 0 {
+            let now = front_name(&mut front)? == own;
+            if now && !in_front {
+                decoder = Decoder::default();
+                let _ = send.send(wrap(Input::Returned));
+            }
+            in_front = now;
+        }
+        if wait[0].revents != 0 {
+            let mut bytes = [0; 64];
+            let count = keys.read(&mut bytes)?;
+            if count == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            for byte in &bytes[..count] {
+                if let Some((code, down)) = decoder.take(*byte) {
+                    let _ = send.send(wrap(Input::Key { code, down }));
+                }
+            }
+        }
+    }
+}
+
+fn poll_for(fd: RawFd, events: libc::c_short) -> libc::pollfd {
+    libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    }
+}
+
+fn front_name(front: &mut File) -> io::Result<String> {
+    front.rewind()?;
+    let mut name = String::new();
+    front.read_to_string(&mut name)?;
+    Ok(name)
+}
+
+/// Undoes the kernel's medium raw encoding: one byte for codes up to 127,
+/// three for the rest. The top bit of the first byte means the key went up.
+#[derive(Default)]
+struct Decoder {
+    /// A long code that is not complete: whether it goes down, and its top half.
+    long: Option<(bool, Option<u16>)>,
+}
+
+impl Decoder {
+    fn take(&mut self, byte: u8) -> Option<(u16, bool)> {
+        let value = u16::from(byte & 0x7f);
+        match self.long {
+            None if value == 0 => {
+                self.long = Some((byte & 0x80 == 0, None));
+                None
+            }
+            None => Some((value, byte & 0x80 == 0)),
+            Some((down, None)) => {
+                self.long = Some((down, Some(value)));
+                None
+            }
+            Some((down, Some(top))) => {
+                self.long = None;
+                Some((top << 7 | value, down))
+            }
+        }
+    }
+}
+
+/// Draws pictures on a thread of its own, so that a slow screen never delays
+/// speech or keys. Only the newest picture matters.
+pub struct Screen {
+    pictures: Sender<Picture>,
+}
+
+impl Screen {
+    pub fn start() -> Self {
+        let (pictures, inbox) = channel();
+        thread::spawn(move || draw(&inbox));
+        Self { pictures }
+    }
+
+    pub fn show(&self, picture: Picture) {
+        let _ = self.pictures.send(picture);
+    }
+}
+
+/// With more rows than this, the letters are too small.
+const MOST_ROWS: usize = 24;
+
+fn draw(inbox: &Receiver<Picture>) {
+    let mut picture: Option<Picture> = None;
+    let mut size = (0, 0);
+    loop {
+        // Waking up twice a second finds a screen that has changed its size:
+        // the display driver may load after the shell has started.
+        let new = match inbox.recv_timeout(Duration::from_millis(500)) {
+            Ok(first) => {
+                picture = Some(inbox.try_iter().last().unwrap_or(first));
+                true
+            }
+            Err(RecvTimeoutError::Timeout) => false,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let now = screen_size();
+        let resized = now != size;
+        if resized && now.1 > MOST_ROWS {
+            enlarge_letters();
+        }
+        size = if resized { screen_size() } else { now };
+        if let Some(picture) = &picture
+            && (new || resized)
+        {
+            let rows = picture.rows(size.0, size.1);
+            let _ = io::stdout().write_all(paint(&rows).as_bytes());
+            let _ = io::stdout().flush();
+        }
+    }
+}
+
+/// Columns and rows.
+fn screen_size() -> (usize, usize) {
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: `size` is the struct that TIOCGWINSZ fills in.
+    unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) };
+    if size.ws_col == 0 || size.ws_row == 0 {
+        return (80, 24);
+    }
+    (size.ws_col.into(), size.ws_row.into())
+}
+
+/// Loads the largest console font, doubled: 32 by 64 dots a letter.
+fn enlarge_letters() {
+    let result = Command::new("setfont")
+        .args(["--double", "Uni2-TerminusBold32x16"])
+        .stdout(Stdio::null())
+        .status();
+    match result {
+        Ok(status) if status.success() => {}
+        Ok(status) => eprintln!("setfont failed: {status}"),
+        Err(error) => eprintln!("setfont did not run: {error}"),
+    }
+}
+
+/// Turns rows into console text.
+fn paint(rows: &[Row]) -> String {
+    // No cursor, no blanking after a while, and pure black, white and yellow:
+    // the console's own colors are dim.
+    let mut out = String::from(
+        "\x1b[?25l\x1b[9;0]\x1b]P0000000\x1b]P7ffffff\x1b]P3ffff00\x1b]Pfffffff\x1b]Pbffff00\x1b[H",
+    );
+    for (index, row) in rows.iter().enumerate() {
+        if index > 0 {
+            out += "\r\n";
+        }
+        out += match row.style {
+            Style::Plain => "\x1b[0;37;40m",
+            Style::Current => "\x1b[0;30;43m",
+            Style::Caption => "\x1b[0;33;40m",
+        };
+        out += &row.text;
+        // Clears the rest of the row in the same color.
+        out += "\x1b[K";
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_short_and_long_key_codes() {
+        let mut decoder = Decoder::default();
+        // Down arrow goes down and up, then code 200 does the same.
+        let bytes = [108, 108 | 0x80, 0, 0x81, 0xC8, 0x80, 0x81, 0xC8];
+        let keys: Vec<_> = bytes.iter().filter_map(|b| decoder.take(*b)).collect();
+        assert_eq!(keys, [(108, true), (108, false), (200, true), (200, false)]);
+    }
+}
