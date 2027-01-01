@@ -49,9 +49,8 @@ struct Shared {
 }
 
 impl Speaker {
-    /// Starts the thread. `voice` is made on that thread, after the first
-    /// sound has gone out, because loading a voice takes time.
-    pub fn start<V: Voice>(
+    /// Starts the thread. The voice loads while the first sound plays.
+    pub fn start<V: Voice + 'static>(
         make_voice: impl FnOnce() -> V + Send + 'static,
         sound: impl Sound + 'static,
         first_sound: Vec<i16>,
@@ -73,9 +72,12 @@ impl Speaker {
         thread::Builder::new()
             .name("speech".into())
             .spawn(move || {
+                let voice = thread::spawn(make_voice);
                 player.play(&first_sound);
-                let voice = make_voice();
-                player.run(voice, inbox);
+                while !voice.is_finished() {
+                    player.write(&[0; PIECE]);
+                }
+                player.run(voice.join().expect("no voice"), inbox);
             })
             .expect("no thread for speech");
         Self {
