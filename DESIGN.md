@@ -31,7 +31,7 @@ The shell follows these rules:
 - Help is available at every point.
 - Nothing takes focus away. Notifications wait in a queue and announce themselves with a sound.
 - It is built for expert speed and is never simplified for beginners.
-- One command turns the screen off and on. The display itself powers down, which saves battery and keeps what is on it private. The change is spoken, and "where am I" says when the screen is off.
+- One command turns the screen off and on. The display itself powers down, which saves battery and keeps what is on it private. The change is spoken, and "where am I" says when the screen is off. A setting decides whether the screen is on or off when the computer starts, and every restart follows it.
 
 No part of the interface counts as finished until the blind tester is faster in it than with a screen reader on Windows for the same task.
 
