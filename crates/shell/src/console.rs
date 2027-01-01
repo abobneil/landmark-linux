@@ -245,6 +245,9 @@ const FONT_TRIES: u32 = 20;
 fn draw(inbox: &Receiver<Picture>) {
     let mut picture: Option<Picture> = None;
     let mut size = (0, 0);
+    // Letters outlive the program that set them, so at the start they can be
+    // anything.
+    let mut letters_are_ours = false;
     let mut failures = 0;
     loop {
         // Waking up twice a second finds a screen that has changed its size:
@@ -260,9 +263,12 @@ fn draw(inbox: &Receiver<Picture>) {
         let now = screen_size();
         let resized = now != size;
         size = now;
-        if resized && now.1 > MOST_ROWS {
+        if resized && (!letters_are_ours || now.1 > MOST_ROWS) {
             match enlarge_letters() {
-                Ok(()) => size = screen_size(),
+                Ok(()) => {
+                    letters_are_ours = true;
+                    size = screen_size();
+                }
                 Err(error) => {
                     failures += 1;
                     if failures == 1 {
