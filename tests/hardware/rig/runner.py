@@ -149,7 +149,6 @@ class Runner:
                     break
             time.sleep(0.3)
             clock.check()
-            pictured = capture.screenshot(self.settings["HEADLAND_KVM_VIDEO"], keep("screen.png"))
         finally:
             recording = recorder.stop() if recorder else None
             if clock:
@@ -163,9 +162,9 @@ class Runner:
         result = Result(test.name)
         if boot_note:
             result.notes.append(boot_note)
-        if not pictured:
-            result.notes.append("no screenshot: the KVM's video is busy or missing")
         self._judge(result, groups, trace, recording, clock, origin)
+        if result.failures and not capture.screenshot(self.settings["HEADLAND_KVM_VIDEO"], keep("screen.png")):
+            result.notes.append("no screenshot: the KVM's video is busy or missing")
         return result
 
     def _wait_for_keyboard(self):

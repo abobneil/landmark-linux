@@ -49,13 +49,13 @@ class Report:
         print(line, flush=True)
         self.lines.append(line)
 
-    def run(self, runner, test, label):
+    def run(self, runner, test, label, failed="FAIL"):
         """Run one test and print its result. A failed test keeps its evidence."""
         folder = self.folder / re.sub(r"\W+", "-", label).strip("-").lower()
         folder.mkdir(parents=True)
         result = runner.run(test, lambda name: folder / name)
         self.results.append(result)
-        self.say(f"{'FAIL' if result.failures else 'PASS'}  {label}")
+        self.say(f"{failed if result.failures else 'PASS'}  {label}")
         for failure in result.failures:
             self.say(f"      {failure}")
         for note in result.notes:

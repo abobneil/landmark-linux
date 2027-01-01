@@ -2,7 +2,8 @@
 """A stand-in for Headland's shell, to prove that the rig catches mistakes.
 
 It keeps to the same contract: reads the keyboard, writes the speech trace, speaks with eSpeak NG.
-The file named in STANDIN_FAULT can hold the name of one mistake to make with the Settings item.
+The file named in STANDIN_FAULT can hold the name of one mistake to make,
+almost always with the Settings item.
 """
 import array
 import ctypes
@@ -203,7 +204,8 @@ def keys():
 def main():
     trace = Trace()
     speech = Speech(trace)
-    speech.sound.play(tone(0.15, 660), threading.Event())
+    if fault() != "no startup sound":
+        speech.sound.play(tone(0.15, 660), threading.Event())
     speech.say("Headland. Launcher. Notes, 1 of 4.")
     at = 0
     for key in keys():

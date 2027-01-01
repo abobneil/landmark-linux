@@ -24,7 +24,10 @@ MISTAKES = {
     "untraced sound": r"a sound that nothing in the trace explains",
     "clipping": r'"Settings, 2 of 4": the sound is clipped',
     "slow": r'too slow: "Settings, 2 of 4" was heard after \d+ ms',
+    # With a real restart, because the HDMI link coming up must not pass for the startup sound.
+    "no startup sound": r"silence: no sound was heard here",
 }
+AT_STARTUP = {"no startup sound"}
 
 
 def install(target, folder, audio, real):
@@ -50,15 +53,16 @@ def remove(target):
 
 
 def make(target, mistake):
-    target.root("mkdir -p /run/headland-standin; cat > /run/headland-standin/fault", data=mistake.encode())
+    target.root(f"cat > {PLACE}/fault", data=mistake.encode())
 
 
 def prove(runner, report, here, suffix):
     test = script.parse((here / "standin" / "prove.test").read_text(), "prove.test")
+    startup = script.parse((here / "tests" / "startup.test").read_text(), "startup.test")
     caught_all = True
     for mistake, wanted in MISTAKES.items():
         make(runner.target, mistake)
-        result = report.run(runner, test, (mistake or "no mistake") + suffix)
+        result = report.run(runner, startup if mistake in AT_STARTUP else test, (mistake or "no mistake") + suffix, "CAUGHT" if mistake else "FAIL")
         if wanted is None:
             right = not result.failures
         else:

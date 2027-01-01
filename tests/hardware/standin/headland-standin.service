@@ -8,7 +8,7 @@ Conflicts=shutdown.target
 [Service]
 ExecStart=/usr/bin/python3 /usr/local/lib/headland-standin/standin.py
 Environment=HEADLAND_SPEECH_TRACE=/run/headland-standin/speech-trace.jsonl
-Environment=STANDIN_FAULT=/run/headland-standin/fault
+Environment=STANDIN_FAULT=/usr/local/lib/headland-standin/fault
 Environment=HEADLAND_AUDIO_DEVICE=@AUDIO@
 
 [Install]
