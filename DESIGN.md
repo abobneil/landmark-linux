@@ -20,7 +20,7 @@ On an ordinary desktop, an app draws a picture and a screen reader works out wha
 
 - **Structure comes first.** An app states what it contains and what can be done there.
 - **Speech and braille are produced directly from that structure.** Nothing is read off a screen.
-- **The picture on the screen is generated from the same structure.** It exists for a sighted helper, and it always shows the words being spoken. A helper therefore sees exactly what the owner hears.
+- **The picture on the screen is generated from the same structure.** It exists for a sighted helper, and it always shows the words being spoken. A helper therefore sees exactly what the owner hears. Those words float over the picture in small text, like closed captions, and take no room from it.
 
 The shell follows these rules:
 
