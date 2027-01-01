@@ -31,6 +31,7 @@ The shell follows these rules:
 - Help is available at every point.
 - Nothing takes focus away. Notifications wait in a queue and announce themselves with a sound.
 - It is built for expert speed and is never simplified for beginners.
+- One command turns the screen off and on. The display itself powers down, which saves battery and keeps what is on it private. The change is spoken, and "where am I" says when the screen is off.
 
 No part of the interface counts as finished until the blind tester is faster in it than with a screen reader on Windows for the same task.
 
@@ -152,7 +153,7 @@ No computer's firmware speaks today. Installing Headland therefore needs a sight
 
 ## What comes first
 
-1. A sealed image built on Debian starts on the development laptop, and Headland's shell speaks, with a launcher, settings, help, on-screen captions and a passing sound check.
+1. A sealed image built on Debian starts on the development laptop, and Headland's shell speaks, with a launcher, settings, help, on-screen captions, a command that turns the screen off and a passing sound check.
 2. The notes app, which is the blind tester's first test.
 3. Files and reading.
 4. The browser, the first large app.
