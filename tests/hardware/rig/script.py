@@ -1,0 +1,88 @@
+"""Reads the test files. The README explains the language to the people who write them."""
+import re
+from dataclasses import dataclass
+
+from . import keyboard
+
+
+class ScriptError(Exception):
+    pass
+
+
+@dataclass
+class Step:
+    line: int
+    kind: str            # restart shell, restart computer, press, type, type secret, expect, sound, silence, rate
+    text: str = ""
+    limit: float | None = None
+    interrupted: bool = False
+
+
+@dataclass
+class Test:
+    name: str
+    steps: list
+    path: str = ""
+
+
+TIME = r"(\d+(?:\.\d+)?) (milliseconds?|ms|seconds?|s)"
+WITHIN = rf"(?: within {TIME})?"
+QUOTED = r'"([^"]+)"'
+
+
+def seconds(number, unit):
+    if number is None:
+        return None
+    return float(number) / (1000 if unit.startswith("m") else 1)
+
+
+PATTERNS = [
+    (r"restart Headland", lambda m: ("restart shell", {})),
+    (r"restart the computer", lambda m: ("restart computer", {})),
+    (r"press (.+)", lambda m: ("press", {"text": m[1]})),
+    (rf"type secret {QUOTED}", lambda m: ("type secret", {"text": m[1]})),
+    (rf"type {QUOTED}", lambda m: ("type", {"text": m[1]})),
+    (rf"expect a sound{WITHIN}", lambda m: ("sound", {"limit": seconds(m[1], m[2])})),
+    (rf"expect silence for {TIME}", lambda m: ("silence", {"limit": seconds(m[1], m[2])})),
+    (rf"expect interrupted {QUOTED}{WITHIN}",
+     lambda m: ("expect", {"text": m[1], "limit": seconds(m[2], m[3]), "interrupted": True})),
+    (rf"expect {QUOTED}{WITHIN}", lambda m: ("expect", {"text": m[1], "limit": seconds(m[2], m[3])})),
+    (r"speech is now (\d+) words a minute", lambda m: ("rate", {"text": m[1]})),
+]
+ACTIONS = {"restart shell", "restart computer", "press", "type", "type secret"}
+
+
+def parse(source, path=""):
+    name, steps = None, []
+    for number, line in enumerate(source.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        where = f"{path} line {number}"
+        if line.startswith("Test:"):
+            if name:
+                raise ScriptError(f"{where}: a file holds one test")
+            name = line[5:].strip()
+            continue
+        for pattern, build in PATTERNS:
+            if match := re.fullmatch(pattern, line):
+                kind, fields = build(match)
+                break
+        else:
+            raise ScriptError(f"{where}: cannot understand {line!r}")
+        step = Step(number, kind, **fields)
+        try:
+            if kind == "press":
+                keyboard.parse_combination(step.text)
+        except ValueError as error:
+            raise ScriptError(f"{where}: {error}")
+        if kind.startswith("type") and not all(c in keyboard.CHARACTERS for c in step.text):
+            raise ScriptError(f"{where}: the KVM's US keyboard cannot type that")
+        if not steps and kind not in ("restart shell", "restart computer"):
+            raise ScriptError(f"{where}: a test starts with 'restart Headland' or 'restart the computer'")
+        if steps and kind == "restart computer":
+            raise ScriptError(f"{where}: 'restart the computer' can only be the first step")
+        steps.append(step)
+    if not name or not steps:
+        raise ScriptError(f"{path}: a test needs a 'Test:' line and steps")
+    return Test(name, steps, path)

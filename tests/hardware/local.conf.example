@@ -1,0 +1,11 @@
+# Copy this to local.conf and fill it in. local.conf is ignored by git: never commit it.
+# An environment variable with the same name wins over this file.
+
+# The computer the KVM is plugged into, as ssh knows it. Leave empty if it is this one.
+HEADLAND_RIG_HOST=
+# How that computer reaches the test laptop with ssh.
+HEADLAND_TARGET=
+# Everyone who uses the laptop takes this lock, on the KVM's computer.
+HEADLAND_RIG_LOCK=/var/tmp/headland-rig.lock
+# The ALSA device on the laptop that leads to the KVM. Only the stand-in uses it.
+HEADLAND_AUDIO_DEVICE=default

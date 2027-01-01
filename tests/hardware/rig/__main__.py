@@ -1,0 +1,163 @@
+"""The part that runs on the computer the KVM is plugged into. Start it with ../run."""
+import argparse
+import fcntl
+import json
+import re
+import shutil
+import signal
+import statistics
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from . import RigError, config, script, standin
+from .keyboard import Keyboard
+from .runner import Runner
+from .target import Target
+
+HERE = Path(__file__).resolve().parent.parent
+
+
+def take_lock(path, wait=900):
+    handle = open(path, "a")
+    deadline = time.monotonic() + wait
+    waiting = False
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return handle
+        except BlockingIOError:
+            if not waiting:
+                print("Waiting: someone else is using the laptop.", flush=True)
+                waiting = True
+            if time.monotonic() > deadline:
+                raise RigError(f"the laptop was still in use after {wait // 60} minutes")
+            time.sleep(1)
+
+
+def spread(values):
+    return f"median {statistics.median(values) * 1000:.0f} ms, worst {max(values) * 1000:.0f} ms"
+
+
+class Report:
+    def __init__(self, folder, keep_all):
+        self.folder, self.keep_all = folder, keep_all
+        self.results, self.lines = [], []
+
+    def say(self, line=""):
+        print(line, flush=True)
+        self.lines.append(line)
+
+    def run(self, runner, test, label):
+        """Run one test and print its result. A failed test keeps its evidence."""
+        folder = self.folder / re.sub(r"\W+", "-", label).strip("-").lower()
+        folder.mkdir(parents=True)
+        result = runner.run(test, lambda name: folder / name)
+        self.results.append(result)
+        self.say(f"{'FAIL' if result.failures else 'PASS'}  {label}")
+        for failure in result.failures:
+            self.say(f"      {failure}")
+        for note in result.notes:
+            self.say(f"      note: {note}")
+        if result.failures or self.keep_all:
+            self.say(f"      evidence: {folder.name}/")
+        else:
+            shutil.rmtree(folder)
+        return result
+
+    def finish(self):
+        delays = [d for r in self.results for d in r.delays]
+        traced = [d for r in self.results for d in r.trace_delays]
+        lags = [d for r in self.results for d in r.lags]
+        if delays:
+            self.say(f"Key press to sound: {spread(delays)}, {len(delays)} presses.")
+            self.say(f"  Of that, inside the shell, from the key to 'started': {spread(traced)}.")
+        if lags:
+            self.say(f"'started' in the trace to sound at the KVM: {spread(lags)}.")
+        if likeness := [x for r in self.results for x in r.likeness]:
+            speed = max((x for r in self.results for x in r.speeds), key=abs)
+            self.say(f"Likeness to the reference speech: lowest {min(likeness):.2f} of 1. "
+                     f"Playing speed: at most {abs(speed) * 100:.2f}% too {'slow' if speed > 0 else 'fast'}.")
+        (self.folder / "summary.txt").write_text("\n".join(self.lines) + "\n")
+        (self.folder / "results.json").write_text(json.dumps([vars(r) for r in self.results], indent=1))
+
+
+def read_tests(paths):
+    return [script.parse(Path(p).read_text(), Path(p).name) for p in paths]
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="run")
+    parser.add_argument("tests", nargs="*")
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--stand-in", action="store_true")
+    parser.add_argument("--prove", action="store_true")
+    parser.add_argument("--remove-stand-in", action="store_true")
+    parser.add_argument("--results", default="results")
+    options = parser.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(2))
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(2))
+
+    settings = config.load(HERE)
+    results = Path(options.results)
+    results.mkdir(parents=True, exist_ok=True)
+    report = Report(results, options.keep)
+    lock = keyboard = target = None
+    installed = False
+    sockets = tempfile.mkdtemp(prefix="rig-")
+    ok = False
+    try:
+        tests = read_tests(options.tests or sorted((HERE / "tests").glob("*.test")))
+        lock = take_lock(Path(settings["HEADLAND_RIG_LOCK"]).expanduser())
+        real = settings["HEADLAND_SERVICE"]
+        if options.stand_in or options.prove or options.remove_stand_in:
+            settings.update(standin.SETTINGS)
+        target = Target(settings, sockets)
+        if options.remove_stand_in:
+            standin.remove(target)
+            print("The stand-in is gone from the laptop.")
+            ok = True
+            return 0
+        if options.stand_in or options.prove:
+            installed = True
+            standin.install(target, HERE / "standin", settings["HEADLAND_AUDIO_DEVICE"], real)
+        keyboard = Keyboard(settings["HEADLAND_KVM_SERIAL"])
+        runner = Runner(target, keyboard, settings)
+        for number in range(1, options.repeat + 1):
+            suffix = f" (run {number})" if options.repeat > 1 else ""
+            if options.prove:
+                ok = standin.prove(runner, report, HERE, suffix) and (ok or number == 1)
+            else:
+                for test in tests:
+                    report.run(runner, test, test.name + suffix)
+                ok = not any(r.failures for r in report.results)
+        passed = sum(not r.failures for r in report.results)
+        if options.prove:
+            report.say("The rig caught every mistake." if ok else "THE RIG MISSED SOMETHING: see above.")
+        else:
+            report.say(f"{passed} of {len(report.results)} passed.")
+        report.finish()
+        return 0 if ok else 1
+    except (RigError, script.ScriptError, OSError) as error:
+        # Not a failed test: nothing was learned about Headland.
+        report.say(f"RIG PROBLEM: {error}")
+        report.finish()
+        return 2
+    finally:
+        try:
+            if keyboard:
+                keyboard.close()
+            if installed:
+                standin.remove(target)
+        except RigError as error:
+            print(f"RIG PROBLEM: the stand-in may still be on the laptop, use --remove-stand-in: {error}")
+        if target:
+            target.disconnect()
+        shutil.rmtree(sockets, ignore_errors=True)
+        if lock:
+            lock.close()
+
+
+sys.exit(main())
