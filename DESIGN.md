@@ -179,7 +179,7 @@ An owner who chooses to can do everything by speaking, from opening an app to wr
 - Voice is a choice and is off until the owner turns it on. The keyboard always works as well.
 - Each place already states what it contains and what can be done there. Spoken commands come from that same structure, so they work in every app and need no AI assistant.
 - Speech is recognized on the computer itself, without a network connection. Recordings are not kept.
-- The owner always knows when the microphone is listening.
+- The microphone listens only while the owner holds down a key. For longer dictation, one press starts it and another stops it. The owner can always tell when it is listening.
 - Headland reads back what it understood, because a wrong word cannot be seen. Correcting a word and undoing a command work by voice too.
 - Anything that deletes, sends or shuts down asks first.
 
@@ -190,7 +190,7 @@ The notes app is the first place to try it, once it works well from the keyboard
 - The default voice and speech rate. Headland ships only voices it has the right to distribute. eSpeak NG is the starting default, and an owner may add a voice they have licensed.
 - Which computer is the first on the supported list.
 - How early braille must be proven.
-- How someone who uses only their voice gives the approvals that need a key press today. A voice can be recorded or imitated, and a video playing in the room can speak.
+- How someone who cannot press a key could use Headland by voice and give approvals. A voice can be recorded or imitated, and a video playing in the room can speak.
 - How Headland tells a command from words that belong in the text.
 
 ## Before any public release
