@@ -75,6 +75,15 @@ For a person who cannot see, a computer that stops speaking has stopped working.
 - The recovery environment is Headland's own speaking shell.
 - Everything works with no AI and no network connection.
 
+## Instant and small
+
+A wait without a sound is worse than a wait on a screen, because nothing shows that the computer is working.
+
+- The shell and every app are ready within 30 milliseconds of being started.
+- Every key press gets an audible response within 50 milliseconds. Work that takes longer says at once that it has started.
+- The shell and each app are one compiled file that brings what it needs, with few dependencies. Headland has no Electron apps, and nothing in it needs Node or Python to run.
+- Start time, memory and size have limits that are measured before every change is accepted. A limit may go down and never up.
+
 ## Security: nothing is trusted by default
 
 No person, program, agent, network or server is trusted by default. That includes helpers the owner has invited, the AI assistant, installed apps and Headland's own servers. Each must prove who it is, receives the least access the task needs for a limited time, and is logged where the owner can hear it.
@@ -141,6 +150,7 @@ These safeguards stand in for human code review:
 - Anything that touches speech, signing in, updates or remote help is reviewed by a different AI model, from a different company than the one that wrote it.
 - Headland does not write its own cryptography or sign-in mechanics.
 - The blind tester works with real software that is changed in response to what the tester finds, not with mock-ups.
+- A second agent that did not write a change reviews it for speed, needless code and new dependencies.
 - An independent human security review takes place before any public release.
 
 Headland is free software and nothing is sold: no paid edition, no paid support, no preloaded computers and no paid help or AI service.
