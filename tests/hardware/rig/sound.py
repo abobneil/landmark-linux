@@ -17,6 +17,7 @@ WINDOW = RATE // 40      # 25 ms, the stretch each step looks at
 BANDS = 22               # of 160 Hz each, from 120 Hz to 3.6 kHz
 DEPTH = 40               # dB below the loudest moment: what is quieter counts as silence
 PIECE = 20               # steps in a piece: 100 ms
+SLACK = RATE * 12 // 1000  # how far a pause may sit from where the reference has it
 AUDIBLE = 60             # of 32768. An idle HDMI link records as 2 or less
 TOO_QUIET = 1000         # a peak below this cannot be heard at a normal volume
 # Measured on the real shell, in dB: the right words differ by about 1, and at most 2.6 in the worst
@@ -196,18 +197,36 @@ def _onset(heard, near, threshold):
     return near
 
 
+def _silences(samples, level, shortest):
+    """Every unbroken stretch of at least `shortest` samples that stays below `level`, as (start, end)."""
+    found, begun = [], 0
+    for i, sample in enumerate(samples):
+        if abs(sample) >= level:
+            if i - begun >= shortest:
+                found.append((begun, i))
+            begun = i + 1
+    return found
+
+
 def _dropout(heard, reference, start, lags):
-    """The first place where the reference is loud all around and the recording is silent for 10 ms."""
-    wanted = peaks(reference, HOP)
-    got = peaks(heard[start:start + len(reference) + (max(lags) + 4) * HOP], HOP)
-    gain = max(got, default=0) / max(wanted)
-    # Measure both alike, in the louder half of each 10 ms: a low voice is quiet between its pulses.
-    steady = [max(pair) for pair in zip(wanted, wanted[1:])]
-    for i in range(4, len(steady) - 4):
-        at = i + lags[min(i // PIECE, len(lags) - 1)]
-        around = min(steady[i - 4:i + 5])  # speech has real gaps, and this keeps clear of them
-        if around > max(wanted) / 16 and 0 <= at < len(got) - 1 and max(got[at:at + 2]) < around * gain / 6:
-            return i * HOP
+    """Where the recording goes silent for a moment and the reference does not.
+
+    Speech crosses zero all the time but never stays there, except in its own short pauses.
+    """
+    part = heard[start:start + len(reference) + max(lags) * HOP]
+    loud = max(map(abs, reference))
+    gain = max(map(abs, part), default=0) / loud
+    pauses = _silences(reference + [loud], loud / 50, RATE * 4 // 1000)
+    for begun, ended in _silences(part, loud * gain / 100, RATE * 7 // 1000):
+        lag = lags[min(begun // (PIECE * HOP), len(lags) - 1)] * HOP
+        begun, ended = begun - lag, ended - lag
+        # Pauses may sit a few milliseconds elsewhere than in the reference.
+        natural = sum(max(0, min(ended, b + SLACK) - max(begun, a - SLACK)) for a, b in pauses)
+        around = reference[max(0, begun - 5 * SLACK):ended + 5 * SLACK]
+        unexplained = ended - begun - natural * 1.15  # the longer the pause, the more it can differ
+        if unexplained >= RATE * 7 // 1000 and RATE // 50 < begun < ended < len(reference) - 5 * SLACK \
+                and max(map(abs, around), default=0) > loud / 8:
+            return max(begun, 0)
     return None
 
 
