@@ -35,8 +35,17 @@ const SHUT_DOWN: i32 = 10;
 fn main() {
     // Instead of a run: greets on the sound device given and ends, without a
     // console. The installer and the speed check use it.
-    let only_check = env::args().nth(1).as_deref() == Some("--check");
+    let option = env::args().nth(1);
+    let only_check = option.as_deref() == Some("--check");
     let device = env::var("HEADLAND_AUDIO_DEVICE").unwrap_or_else(|_| "default".into());
+    // For the installer too. The sound card itself may come later.
+    if option.as_deref() == Some("--check-device") {
+        if let Err(problem) = AlsaSound::check_name(&device) {
+            eprintln!("HEADLAND_AUDIO_DEVICE={device}: {problem}");
+            exit(1);
+        }
+        return;
+    }
     let (events, inbox) = channel();
     let sound_events = events.clone();
     let speaker = Speaker::start(

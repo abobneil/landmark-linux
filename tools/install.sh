@@ -35,11 +35,16 @@ REMOTE
     exit
 fi
 
-tools/debian-13.sh cargo build --release --locked
+# Cargo has several settings for where it builds. This one goes before all, and
+# without the old program nothing but the new one can be installed.
+target=${CARGO_TARGET_DIR:-$PWD/target}
+program=$target/release/headland-shell
+rm -f "$program"
+tools/debian-13.sh cargo build --release --locked --target-dir "$target"
 staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 cp -r system/. "$staging"
-install "${CARGO_TARGET_DIR:-target}/release/headland-shell" "$staging/usr/lib/headland/"
+install "$program" "$staging/usr/lib/headland/"
 mkdir -p "$staging/etc/headland"
 for name in HEADLAND_AUDIO_DEVICE HEADLAND_SPEECH_TRACE HEADLAND_SHUT_DOWN; do
     if [ -n "${!name:-}" ]; then
@@ -91,6 +96,11 @@ give_up() {
     echo "$1 It is installed but switched off, and the first console is a login." >&2
     exit 1
 }
+# The sound card may come later, but not with a wrong name.
+device=$(grep ^HEADLAND_AUDIO_DEVICE= /etc/headland/shell.env || true)
+timeout 20 runuser -u headland -- \
+    env ${device:+"$device"} /usr/lib/headland/headland-shell --check-device ||
+    give_up "The shell does not know this sound device."
 # This starts everything but the console and the sound card.
 timeout 20 runuser -u headland -- \
     env HEADLAND_AUDIO_DEVICE=null /usr/lib/headland/headland-shell --check ||

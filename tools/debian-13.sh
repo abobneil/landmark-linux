@@ -49,7 +49,9 @@ Dir::Cache "$new/apt"; Dir::Etc "$new/apt/etc"; Dir::Etc::sourceparts "-";
 APT::Architecture "amd64"; APT::Architectures "amd64"; APT::Install-Recommends "false";
 CONF
     export APT_CONFIG=$new/apt/apt.conf
-    apt-get update -q
+    # Without the last it would carry on with a list missing, such as the one
+    # with the security fixes.
+    apt-get update -q --error-on=any
     apt-get install -yq --download-only gcc libc6-dev make patch bzip2 espeak-ng-data
     (cd "$new/sources" && apt-get source -q --download-only alsa-lib espeak-ng sonic)
     mkdir -p "$new"/root/usr/lib{,64}

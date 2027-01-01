@@ -20,10 +20,20 @@ const PROOF: usize = PIECE * 20;
 /// A device that has more than this still to play has stopped playing: 1 second.
 const STALLED: usize = PIECE * 200;
 
-/// After a problem all is well again once words were heard to their end, or
-/// after this time without another problem. Words come sooner than that after
-/// the proof. So if they fail every time, all is never well.
+/// After a problem in silence all is well again after this time without
+/// another one.
 const CALM: Duration = Duration::from_secs(1);
+
+/// After a problem in the middle of words, silence proves nothing. All is well
+/// once some words were heard to their end, or once this much of them was
+/// played without another problem: 5 seconds. Without the second way, systemd
+/// would restart a good shell while it says something long, or while a person
+/// goes through a list so fast that no words reach their end.
+const PROVING: usize = SAMPLE_RATE as usize * 5;
+
+/// If nothing is said for this long although words have something to prove, the
+/// shell is asked to speak. systemd waits 10 seconds before it restarts it.
+const QUIET: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Condition {
@@ -65,7 +75,8 @@ pub struct Lost;
 pub struct Output<S, F> {
     sound: S,
     report: Arc<Report>,
-    /// Called with the new generation when a lost device plays again.
+    /// Called with the generation when a lost device plays again, and when
+    /// words have something to prove and there are none.
     on_return: F,
     generation: u64,
     /// Whether the device may get words.
@@ -76,6 +87,10 @@ pub struct Output<S, F> {
     waiting: usize,
     /// When it opened.
     opened: Option<Instant>,
+    /// How many samples of words must still play before all is well.
+    to_prove: usize,
+    /// When words were last played or asked for.
+    last_words: Instant,
     last_sample: i16,
 }
 
@@ -90,6 +105,8 @@ impl<S: Sound, F: FnMut(u64)> Output<S, F> {
             given: 0,
             waiting: 0,
             opened: None,
+            to_prove: 0,
+            last_words: Instant::now(),
             last_sample: 0,
         }
     }
@@ -107,12 +124,16 @@ impl<S: Sound, F: FnMut(u64)> Output<S, F> {
     }
 
     /// Words were heard to their end.
-    pub fn proved_good(&self) {
+    pub fn proved_good(&mut self) {
+        self.to_prove = 0;
         self.report.answered(|_| Condition::Good);
     }
 
     /// Plays one piece of silence while no words are in the device.
     pub fn idle(&mut self) -> Result<(), Lost> {
+        if self.ready && self.to_prove > 0 && self.last_words.elapsed() >= QUIET {
+            self.ask_for_words();
+        }
         match self.give(&[0; PIECE]) {
             // Nothing but silence is missing. The next piece opens it again.
             Err(NoSound::RanDry) => Ok(()),
@@ -122,6 +143,17 @@ impl<S: Sound, F: FnMut(u64)> Output<S, F> {
 
     /// Plays a part of some words, or the silence right behind them. After any
     /// problem nobody knows how much of the words was heard.
+    pub fn words(&mut self, samples: &[i16]) -> Result<(), Lost> {
+        self.last_words = Instant::now();
+        let result = self.play(samples);
+        self.to_prove = match result {
+            Ok(()) => self.to_prove.saturating_sub(samples.len()),
+            Err(Lost) => PROVING,
+        };
+        result
+    }
+
+    /// Plays a sound that is no words.
     pub fn play(&mut self, samples: &[i16]) -> Result<(), Lost> {
         self.give(samples).map_err(|problem| self.lose(problem))
     }
@@ -159,14 +191,19 @@ impl<S: Sound, F: FnMut(u64)> Output<S, F> {
 
         let calm = self.opened.get_or_insert_with(Instant::now).elapsed() >= CALM;
         self.report.answered(|before| match before {
-            _ if self.ready && calm => Condition::Good,
+            _ if self.ready && calm && self.to_prove == 0 => Condition::Good,
             Condition::Absent => Condition::Doubtful,
             before => before,
         });
         if returned {
-            (self.on_return)(self.generation);
+            self.ask_for_words();
         }
         Ok(())
+    }
+
+    fn ask_for_words(&mut self) {
+        self.last_words = Instant::now();
+        (self.on_return)(self.generation);
     }
 
     fn lose(&mut self, problem: NoSound) -> Lost {

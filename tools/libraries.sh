@@ -32,6 +32,11 @@ unpack alsa-lib
 make -s -j"$(nproc)" -C include
 make -s -j"$(nproc)" -C src
 cp src/.libs/libasound.a "$out/"
+# The library prints its errors unless it gets another function for them.
+echo 'void headland_no_message(const char *file, int line, const char *function,
+    int error, const char *format, ...) {}' > no_message.c
+gcc -c $flags no_message.c
+ar rs "$out/libasound.a" no_message.o
 
 unpack sonic
 unpack espeak-ng

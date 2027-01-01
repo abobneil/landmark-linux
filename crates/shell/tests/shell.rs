@@ -22,10 +22,12 @@ const ESCAPE: u16 = 1;
 const ENTER: u16 = 28;
 const CONTROL: u16 = 29;
 const ALT: u16 = 56;
+const R: u16 = 19;
 const H: u16 = 35;
 const F2: u16 = 60;
 const END: u16 = 107;
 const DOWN: u16 = 108;
+const INSERT: u16 = 110;
 
 /// A folder that lasts as long as the test.
 struct Folder(PathBuf);
@@ -267,6 +269,32 @@ fn speaks_of_a_console_only_once_it_is_there() {
 }
 
 #[test]
+fn says_again_how_to_come_back_if_that_was_cut_off() {
+    let folder = Folder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    let hold = rig.sound.hold_words(2);
+    for code in [CONTROL, ALT, F2] {
+        rig.take(Event::Key { code, down: true });
+    }
+    hold.wait();
+    rig.sound.set(Device::Absent);
+    drop(hold);
+    let way_back = "Text console 2. It does not speak. Press Control Alt F1 to come back.";
+    rig.until("failure", |rig| rig.texts("failed") == [way_back]);
+    let returned = rig.lose_sound();
+    rig.take(returned);
+    rig.hears(way_back);
+    // Once it was heard, a person who works there is left in peace.
+    let count = rig.texts("queued").len();
+    let returned = rig.lose_sound();
+    rig.take(returned);
+    assert_eq!(rig.texts("queued").len(), count);
+    rig.take(Event::Returned);
+    rig.hears("Launcher, list. Notes, 1 of 4.");
+}
+
+#[test]
 fn keeps_the_greeting_for_a_person_who_is_away() {
     let folder = Folder::new();
     let mut rig = Rig::start(&folder, Device::Playing, false);
@@ -373,6 +401,29 @@ fn a_key_does_not_hide_that_shutting_down_failed() {
     rig.hears("Shutting down failed. Help, 3 of 4");
     rig.press(DOWN);
     rig.hears("Shut down, 4 of 4");
+}
+
+#[test]
+fn repeat_says_that_shutting_down_failed() {
+    let folder = Folder::new();
+    let mut rig = after_failed_shut_down(&folder);
+    rig.sound.set(Device::Playing);
+    let words = "Shutting down failed. Launcher. Settings, 2 of 4.";
+    rig.hears(words);
+    for _ in 0..2 {
+        let before = rig.texts("finished").len();
+        rig.take(Event::Key {
+            code: INSERT,
+            down: true,
+        });
+        rig.press(R);
+        rig.take(Event::Key {
+            code: INSERT,
+            down: false,
+        });
+        rig.until("repeat", |rig| rig.texts("finished").len() > before);
+        rig.hears(words);
+    }
 }
 
 #[test]

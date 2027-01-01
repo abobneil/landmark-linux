@@ -72,10 +72,13 @@ struct Shared {
 
 impl Speaker {
     /// Starts the thread. It opens the sound device, makes the first sound and
-    /// plays it, while the voice loads on a thread of its own.
+    /// plays it, while the voice loads on a thread of its own. The first `stop`
+    /// cuts the first sound short.
     ///
     /// `on_return` is called each time a device that was lost plays again. Pass
-    /// its number to `returned`, or nothing more will be heard.
+    /// its number to `returned`, or nothing more will be heard. It is called
+    /// once more if nothing was said since and words have failed before: only
+    /// other words can show that they work again.
     pub fn start<V: Voice + 'static, S: Sound>(
         load_voice: impl FnOnce() -> V + Send + 'static,
         open_sound: impl FnOnce() -> S + Send + 'static,
@@ -103,7 +106,7 @@ impl Speaker {
                     inbox,
                     queue: VecDeque::new(),
                 };
-                player.run(loading, &first_sound());
+                player.run(loading, &first_sound(), last_id);
             })
             .expect("no thread for speech");
         Self {
@@ -184,7 +187,8 @@ struct Player<S, F> {
 }
 
 impl<S: Sound, F: FnMut(u64)> Player<S, F> {
-    fn run<V: Voice>(&mut self, loading: JoinHandle<V>, first_sound: &[i16]) {
+    /// `before` is the id of the last utterance before the first one.
+    fn run<V: Voice>(&mut self, loading: JoinHandle<V>, first_sound: &[i16], before: u64) {
         let mut first_sound = first_sound.chunks(PIECE);
         let mut loading = Some(loading);
         let mut voice = None;
@@ -201,6 +205,10 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
                 }
             }
             self.drop_what_nobody_will_hear();
+            if first_sound.len() > 0 && self.shared.stopped_up_to.load(Ordering::Acquire) > before {
+                first_sound = [].chunks(PIECE);
+                self.output.fade_out();
+            }
             let played = if !self.output.is_ready() {
                 self.output.idle()
             } else if let Some(piece) = first_sound.next() {
@@ -234,7 +242,7 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
         }
     }
 
-    fn end(&self, event: SpeechEvent, job: &Job) {
+    fn end(&mut self, event: SpeechEvent, job: &Job) {
         if event == SpeechEvent::Finished {
             self.output.proved_good();
             job.heard.store(true, Ordering::Release);
@@ -255,7 +263,7 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
             }
             for piece in samples.chunks(PIECE) {
                 self.unless_stopped(job)?;
-                if self.output.play(piece).is_err() {
+                if self.output.words(piece).is_err() {
                     return ControlFlow::Break(());
                 }
                 if !started {
@@ -300,7 +308,7 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
             if self.is_stopped(job) {
                 return SpeechEvent::Cancelled;
             }
-            if self.output.play(&[0; PIECE]).is_err() {
+            if self.output.words(&[0; PIECE]).is_err() {
                 return SpeechEvent::Failed;
             }
             silence += PIECE;
@@ -351,12 +359,20 @@ mod tests {
             device: Device,
             load: impl FnOnce() -> FakeVoice + Send + 'static,
         ) -> Self {
+            Self::with_first_sound(name, FakeSound::new(device), load, Vec::new())
+        }
+
+        fn with_first_sound(
+            name: &str,
+            sound: FakeSound,
+            load: impl FnOnce() -> FakeVoice + Send + 'static,
+            first_sound: Vec<i16>,
+        ) -> Self {
             let folder = format!("headland-speaker-{}-{name}", std::process::id());
             let folder = std::env::temp_dir().join(folder);
             std::fs::create_dir(&folder).unwrap();
             std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o700)).unwrap();
             let trace = folder.join("trace");
-            let sound = FakeSound::new(device);
             let returns = Arc::new(AtomicUsize::new(0));
             let count = returns.clone();
             let speaker = Speaker::start(
@@ -365,7 +381,7 @@ mod tests {
                     let sound = sound.clone();
                     move || sound
                 },
-                Vec::new,
+                || first_sound,
                 Trace::to_file(&trace).unwrap(),
                 move |_| {
                     count.fetch_add(1, Ordering::SeqCst);
@@ -553,6 +569,71 @@ mod tests {
             rig.speaker.say("a", 175);
         }
         assert_eq!(rig.sound.heard(), "");
+    }
+
+    /// Words fail, and the device plays silence again for longer than it takes
+    /// to trust it after a problem in silence.
+    fn after_failed_words(name: &str) -> Rig {
+        let mut rig = Rig::new(name, Device::Playing);
+        until("working", || rig.health() == Health::Working);
+        let hold = rig.sound.hold_words(1);
+        rig.speaker.say("abc", 175);
+        hold.wait();
+        rig.sound.set(Device::RunsDry);
+        drop(hold);
+        until("failure", || rig.has("failed 1"));
+        rig.sound.set(Device::Playing);
+        until("return", || rig.returns.load(Ordering::SeqCst) == 1);
+        rig.speaker.returned(1);
+        thread::sleep(Duration::from_millis(1200));
+        assert_eq!(rig.health(), Health::Failing);
+        rig
+    }
+
+    #[test]
+    fn after_words_failed_only_words_show_that_all_is_well() {
+        let mut rig = after_failed_words("owed");
+        // Nobody says anything, so the speaker asks for words.
+        until("question", || rig.returns.load(Ordering::SeqCst) == 2);
+        assert_eq!(rig.health(), Health::Failing);
+        rig.speaker.say("d", 175);
+        rig.speaker.wait(LONG);
+        assert_eq!(rig.health(), Health::Working);
+        thread::sleep(Duration::from_millis(2200));
+        assert_eq!(rig.returns.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn words_that_play_for_long_need_not_end_to_show_that_all_is_well() {
+        let mut rig = after_failed_words("long");
+        // A letter is one piece, and 1000 pieces are 5 seconds.
+        for (words, condition) in [(990, Condition::Doubtful), (20, Condition::Good)] {
+            let hold = rig.sound.hold_words(words);
+            rig.speaker.say(&"a".repeat(2000), 175);
+            hold.wait();
+            assert_eq!(rig.speaker.shared.device.condition(PATIENCE), condition);
+            rig.speaker.stop();
+            drop(hold);
+        }
+        assert!(!rig.events().iter().any(|e| e.starts_with("finished")));
+    }
+
+    #[test]
+    fn a_stop_cuts_the_first_sound_short() {
+        let sound = FakeSound::new(Device::Playing);
+        let hold = sound.hold_words(10);
+        let tone = vec![9999; PIECE * 1000];
+        let mut rig = Rig::with_first_sound("tone", sound, || FakeVoice, tone);
+        rig.speaker.say("a", 175);
+        hold.wait();
+        rig.speaker.stop();
+        rig.speaker.say("b", 175);
+        drop(hold);
+        rig.speaker.wait(LONG);
+        assert_eq!(rig.sound.heard().trim_start_matches('c'), "b");
+        let tone = rig.sound.heard_samples();
+        let tone = tone.iter().filter(|sample| **sample == 9999).count();
+        assert_eq!(tone, PIECE * 11);
     }
 
     #[test]

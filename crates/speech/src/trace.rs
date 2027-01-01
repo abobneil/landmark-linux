@@ -27,8 +27,8 @@
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions, Permissions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::io::{self, Write};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -86,25 +86,27 @@ impl Trace {
     /// from it, so a restarted shell never reuses a number.
     pub fn to_file(path: &Path) -> io::Result<Self> {
         let mut file = open_to_append(path)?;
-        let mut old = String::new();
-        // After a full file was set aside, the new one may not hold an id yet.
-        if let Ok(mut before) = open_own(&set_aside(path), OpenOptions::new().read(true)) {
-            read_some(&mut before, &mut old)?;
-        }
-        read_some(&mut file, &mut old)?;
         let mut size = file.metadata()?.len();
-        if size > 0 && !old.ends_with('\n') {
+        let mut last = Numbers::default();
+        last.find(&file, size)?;
+        // After a full file was set aside, the new one may not hold them yet.
+        if last.is_incomplete()
+            && let Ok(before) = open_own(&set_aside(path), OpenOptions::new().read(true))
+        {
+            last.find(&before, before.metadata()?.len())?;
+        }
+        if size > 0 && !ends_a_line(&file, size)? {
             // A crash cut the last line short. Keep the next one whole.
             file.write_all(b"\n")?;
             size += 1;
         }
         Ok(Self {
-            last_id: highest(&old, "\"id\":"),
+            last_id: last.id,
             open: Some(Mutex::new(Open {
                 path: path.into(),
                 file,
                 size,
-                seq: highest(&old, "\"seq\":"),
+                seq: last.seq,
             })),
         })
     }
@@ -195,30 +197,87 @@ fn own_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-/// Reads the end of a trace file. Full files are a little larger than `FULL`.
-fn read_some(file: &mut File, text: &mut String) -> io::Result<()> {
-    let size = file.metadata()?.len();
-    file.seek(SeekFrom::Start(size.saturating_sub(FULL * 2)))?;
-    let mut bytes = Vec::new();
-    file.take(FULL * 2).read_to_end(&mut bytes)?;
-    *text += &String::from_utf8_lossy(&bytes);
-    Ok(())
+/// The highest numbers in a trace.
+#[derive(Default)]
+struct Numbers {
+    seq: u64,
+    id: u64,
+    found_seq: bool,
+    found_id: bool,
 }
 
-/// The largest number that follows `label` anywhere in the trace.
-fn highest(trace: &str, label: &str) -> u64 {
-    trace
-        .lines()
-        .filter_map(|line| {
-            // The texts come last and could contain anything, so take the first match.
-            let digits = &line[line.find(label)? + label.len()..];
-            let end = digits
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(digits.len());
-            digits[..end].parse().ok()
-        })
-        .max()
-        .unwrap_or(0)
+impl Numbers {
+    fn is_incomplete(&self) -> bool {
+        !self.found_seq || !self.found_id
+    }
+
+    /// Goes through a file from its end, in small blocks, until it has both.
+    /// `seq` grows with every line, and `id` with every "queued" one.
+    fn find(&mut self, file: &File, size: u64) -> io::Result<()> {
+        /// The numbers are in the first part of a line, before the text.
+        const HEAD: usize = 128;
+        const BLOCK: usize = 16 * 1024;
+        let mut buffer = [0; BLOCK + HEAD];
+        let mut cut_short = size > 0 && !ends_a_line(file, size)?;
+        let mut end = size;
+        while end > 0 && self.is_incomplete() {
+            // Lines that start between `start` and `end`, and the byte before.
+            let start = end.saturating_sub(BLOCK as u64 - 1);
+            let from = start.saturating_sub(1);
+            let length = (size - from).min((end - from) + HEAD as u64) as usize;
+            let bytes = &mut buffer[..length];
+            file.read_exact_at(bytes, from)?;
+            for at in (0..(end - from) as usize).rev() {
+                let begin = match bytes[at] {
+                    _ if from + at as u64 == 0 => 0,
+                    _ if at == 0 => continue,
+                    _ if bytes[at - 1] == b'\n' => at,
+                    _ => continue,
+                };
+                let head = &bytes[begin..length.min(begin + HEAD)];
+                self.read(
+                    head.split(|byte| *byte == b'\n').next().unwrap_or(head),
+                    cut_short,
+                );
+                cut_short = false;
+                if !self.is_incomplete() {
+                    break;
+                }
+            }
+            end = start;
+        }
+        Ok(())
+    }
+
+    /// A line that a crash cut short may have lost digits. Its numbers count
+    /// only if they are higher than those before it.
+    fn read(&mut self, head: &[u8], cut_short: bool) {
+        let head = String::from_utf8_lossy(head);
+        if let Some(seq) = number(&head, "\"seq\":") {
+            self.seq = self.seq.max(seq);
+            self.found_seq |= !cut_short;
+        }
+        if head.contains("\"event\":\"queued\"")
+            && let Some(id) = number(&head, "\"id\":")
+        {
+            self.id = self.id.max(id);
+            self.found_id |= !cut_short;
+        }
+    }
+}
+
+fn ends_a_line(file: &File, size: u64) -> io::Result<bool> {
+    let mut last = [0];
+    file.read_exact_at(&mut last, size - 1)?;
+    Ok(last == *b"\n")
+}
+
+/// The number behind the first `label`. The text comes last in a line and
+/// could contain anything.
+fn number(line: &str, label: &str) -> Option<u64> {
+    let digits = &line[line.find(label)? + label.len()..];
+    let end = digits.find(|c: char| !c.is_ascii_digit());
+    digits[..end.unwrap_or(digits.len())].parse().ok()
 }
 
 fn quote(text: &str) -> String {
@@ -318,6 +377,53 @@ mod tests {
         assert_eq!(trace.last_id(), 41);
         trace.key("up");
         assert_eq!(file.lines()[1], r#"{"seq":2,"event":"key","key":"up"}"#);
+    }
+
+    /// Every length of the file puts the lines elsewhere in the blocks that
+    /// are read.
+    #[test]
+    fn finds_the_numbers_wherever_they_are() {
+        let file = TempFile::new("blocks");
+        let trace = Trace::to_file(&file.0).unwrap();
+        trace.speech(SpeechEvent::Queued, 1, "a");
+        trace.speech(SpeechEvent::Queued, 41, "b");
+        let text = std::fs::read_to_string(&file.0).unwrap();
+        // Long after the last words, somebody pressed keys.
+        let keys = |count| {
+            (3..3 + count)
+                .map(|seq| {
+                    format!("{{\"seq\":{seq},\"t_ms\":5,\"event\":\"key\",\"key\":\"x\"}}\n")
+                })
+                .collect::<String>()
+        };
+        for count in [0, 1, 300, 330, 1000] {
+            for more in 0..60 {
+                let long = text.replace('b', &"b".repeat(more));
+                std::fs::write(&file.0, long + &keys(count)).unwrap();
+                let trace = Trace::to_file(&file.0).unwrap();
+                let seq = trace.open.as_ref().unwrap().lock().unwrap().seq;
+                assert_eq!((trace.last_id(), seq), (41, 2 + count), "{count} {more}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_cut_short_does_not_lead_to_a_number_twice() {
+        let file = TempFile::new("cut");
+        for (cut, seq, id) in [
+            ("{\"seq\":1", 11, 9),
+            (
+                "{\"seq\":12,\"t_ms\":1,\"event\":\"queued\",\"id\":10",
+                12,
+                10,
+            ),
+        ] {
+            let whole = "{\"seq\":11,\"t_ms\":1,\"event\":\"queued\",\"id\":9,\"text\":\"a\"}\n";
+            std::fs::write(&file.0, format!("{whole}{cut}")).unwrap();
+            let trace = Trace::to_file(&file.0).unwrap();
+            assert_eq!(trace.last_id(), id);
+            assert_eq!(trace.open.as_ref().unwrap().lock().unwrap().seq, seq);
+        }
     }
 
     #[test]

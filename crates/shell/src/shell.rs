@@ -35,13 +35,6 @@ pub enum Event {
     SoundReturned(u64),
 }
 
-/// Something the person must know. It comes before all other words until they
-/// were heard to the end once.
-struct Notice {
-    words: &'static str,
-    heard: Arc<AtomicBool>,
-}
-
 pub struct Shell<M> {
     session: Session,
     keyboard: Keyboard,
@@ -50,7 +43,11 @@ pub struct Shell<M> {
     saved: Saved,
     /// Whether another console is in front. Keys are then not for the shell.
     away: bool,
-    notice: Option<Notice>,
+    /// Something the person must know. It comes before all other words until
+    /// they were heard to the end once.
+    notice: Option<&'static str>,
+    /// Whether the last words were heard to the end.
+    heard: Arc<AtomicBool>,
     /// The first words, if the person was away at the start.
     greeting: Option<String>,
 }
@@ -73,10 +70,7 @@ impl<M: Machine> Shell<M> {
             }
             Start::AfterFailedShutDown(position) => {
                 session.restore(&position);
-                notice = Some(Notice {
-                    words: "Shutting down failed.",
-                    heard: Arc::default(),
-                });
+                notice = Some("Shutting down failed.");
                 session.arrive()
             }
         };
@@ -88,6 +82,7 @@ impl<M: Machine> Shell<M> {
             saved,
             away: !in_front,
             notice,
+            heard: Arc::default(),
             greeting: None,
         };
         if in_front {
@@ -130,6 +125,10 @@ impl<M: Machine> Shell<M> {
                 self.speaker.returned(generation);
                 if !self.away {
                     let words = self.session.where_am_i();
+                    self.say(&words);
+                } else if self.greeting.is_none() && !self.heard.load(Ordering::Acquire) {
+                    // Most likely they say how to come back.
+                    let words = self.session.last_words().to_string();
                     self.say(&words);
                 }
             }
@@ -182,22 +181,22 @@ impl<M: Machine> Shell<M> {
         self.keyboard.release_all();
     }
 
-    fn unheard(&mut self) -> Option<&mut Notice> {
+    fn unheard(&mut self) -> Option<&'static str> {
+        if self.heard.load(Ordering::Acquire) {
+            self.notice = None;
+        }
         self.notice
-            .take_if(|notice| notice.heard.load(Ordering::Acquire));
-        self.notice.as_mut()
     }
 
     /// Speaks first, then draws.
     fn say(&mut self, words: &str) {
         let words = match self.unheard() {
-            Some(notice) => &format!("{} {words}", notice.words),
-            None => words,
+            // When words are repeated, it may be part of them.
+            Some(notice) if !words.starts_with(notice) => &format!("{notice} {words}"),
+            _ => words,
         };
-        let heard = self.speaker.say(words, self.session.rate());
-        if let Some(notice) = &mut self.notice {
-            notice.heard = heard;
-        }
+        self.session.said(words);
+        self.heard = self.speaker.say(words, self.session.rate());
         let place = self.session.place();
         let cursor = self.session.cursor();
         let hints = spoken::hints(&place, cursor, self.session.can_go_back());

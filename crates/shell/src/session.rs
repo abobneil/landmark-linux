@@ -235,6 +235,16 @@ impl Session {
         spoken::current(&self.place(), self.cursor())
     }
 
+    /// The words that "repeat" says.
+    pub fn last_words(&self) -> &str {
+        &self.last_words
+    }
+
+    /// What was really said, if the shell put something before the words.
+    pub fn said(&mut self, words: &str) {
+        self.last_words = words.into();
+    }
+
     fn remember(&mut self, words: String) -> String {
         self.last_words.clone_from(&words);
         words

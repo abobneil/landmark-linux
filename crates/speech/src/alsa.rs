@@ -51,12 +51,32 @@ const FORMAT_S16_LE: c_int = 2;
 const INTERLEAVED: c_int = 3;
 const INTERFACE_PCM: c_int = 3;
 
+type ErrorHandler =
+    unsafe extern "C" fn(*const c_char, c_int, *const c_char, c_int, *const c_char, ...);
+
 #[link(name = "asound", kind = "static")]
 unsafe extern "C" {
     fn snd_strerror(error: c_int) -> *const c_char;
-    fn snd_lib_error_set_handler(handler: unsafe extern "C" fn()) -> c_int;
+    fn snd_lib_error_set_handler(handler: ErrorHandler) -> c_int;
+    /// An error handler that does nothing, from tools/libraries.sh: Rust cannot
+    /// define a function that takes any number of arguments.
+    fn headland_no_message(
+        file: *const c_char,
+        line: c_int,
+        function: *const c_char,
+        error: c_int,
+        format: *const c_char,
+        ...
+    );
 
     fn snd_config_top(config: *mut *mut c_void) -> c_int;
+    fn snd_config_delete(config: *mut c_void) -> c_int;
+    fn snd_config_search_definition(
+        config: *mut c_void,
+        base: *const c_char,
+        name: *const c_char,
+        result: *mut *mut c_void,
+    ) -> c_int;
     fn snd_config_load(config: *mut c_void, input: *mut c_void) -> c_int;
     fn snd_input_buffer_open(input: *mut *mut c_void, text: *const c_char, size: isize) -> c_int;
     fn snd_input_close(input: *mut c_void) -> c_int;
@@ -177,19 +197,16 @@ struct Config(*mut c_void);
 
 impl Config {
     fn load() -> Self {
-        /// The library would print two lines for each try while the sound card
-        /// is missing. Errors still come back as results.
-        unsafe extern "C" fn quiet() {}
-
         let (mut config, mut input) = (null_mut(), null_mut());
         let text = DEVICES.to_bytes();
         let (start, length) = (text.as_ptr().cast(), text.len() as isize);
         let mut load = || {
             // SAFETY: the pointers are to variables that outlive the calls, and
-            // the text has the length given. `quiet` is called with arguments,
-            // which a C function may leave alone on this processor.
+            // the text has the length given.
             unsafe {
-                snd_lib_error_set_handler(quiet);
+                // The library would print two lines for each try while the sound
+                // card is missing. Errors still come back as results.
+                snd_lib_error_set_handler(headland_no_message);
                 check(snd_config_top(&mut config))?;
                 check(snd_input_buffer_open(&mut input, start, length))?;
                 check(snd_config_load(config, input))?;
@@ -200,6 +217,30 @@ impl Config {
             panic!("the list of sound devices is wrong: {}", problem.text);
         }
         Self(config)
+    }
+
+    /// Whether `DEVICES` has the name. The library gives the same error for a
+    /// wrong name as for a sound card that is not there, and for a wrong name
+    /// nobody should wait.
+    fn must_know(&self, name: &CStr) -> Result<(), Problem> {
+        let mut found = null_mut();
+        // SAFETY: the texts end with a zero, and what was found is a copy that
+        // is not used again.
+        let answer = unsafe {
+            let answer =
+                snd_config_search_definition(self.0, c"pcm".as_ptr(), name.as_ptr(), &mut found);
+            if answer >= 0 {
+                snd_config_delete(found);
+            }
+            answer
+        };
+        if answer >= 0 {
+            return Ok(());
+        }
+        Err(Problem {
+            kind: NoSound::Broken,
+            text: "no such name. \"plughw:0,3\" is the third device of the first sound card".into(),
+        })
     }
 }
 
@@ -339,8 +380,10 @@ impl Screen {
             snd_ctl_elem_info_set_interface(screen.eld, INTERFACE_PCM);
             snd_ctl_elem_info_set_device(screen.eld, number);
             snd_ctl_elem_info_set_name(screen.eld, c"ELD".as_ptr());
-            let found = snd_ctl_elem_info(screen.control, screen.eld);
-            Ok((found >= 0).then_some(screen))
+            match snd_ctl_elem_info(screen.control, screen.eld) {
+                answer if answer == -libc::ENOENT => Ok(None),
+                answer => check(answer).map(|_| Some(screen)),
+            }
         }
     }
 
@@ -386,7 +429,19 @@ impl AlsaSound {
         }
     }
 
+    /// What is wrong with the name, for a person who sets it. Says nothing
+    /// about whether there is such a sound card now.
+    pub fn check_name(name: &str) -> Result<(), String> {
+        if name == "null" {
+            return Err("nobody hears \"null\". It is for tests".into());
+        }
+        let name = CString::new(name).map_err(|error| error.to_string())?;
+        let known = Config::load().must_know(&name);
+        known.map_err(|problem| problem.text)
+    }
+
     fn open(&self) -> Result<Open, Problem> {
+        self.config.must_know(&self.name)?;
         let device = Device::open(&self.name, &self.config)?;
         let screen = Screen::of(&device, &self.config)?;
         if let Some(screen) = &screen {
@@ -461,11 +516,32 @@ mod tests {
         let mut sound = AlsaSound::new("null");
         sound.write(&[0; 2000]).unwrap();
         assert!(sound.waiting().is_ok());
-        // No computer has this many sound cards. Any other error would mean
-        // that the library did not understand the name.
-        assert_eq!(
-            AlsaSound::new("plughw:31,7").write(&[0]),
-            Err(NoSound::Absent)
-        );
+        // No computer has this many sound cards.
+        for name in ["plughw:31,7", "plughw:CARD=31,DEV=7"] {
+            assert_eq!(AlsaSound::new(name).write(&[0]), Err(NoSound::Absent));
+            assert_eq!(AlsaSound::check_name(name), Ok(()));
+        }
+        // Not "default": it could make a sound here.
+        assert_eq!(AlsaSound::check_name("default"), Ok(()));
+    }
+
+    #[test]
+    fn a_wrong_name_is_not_a_missing_sound_card() {
+        for name in [
+            "hw:0,0",
+            "plug:default",
+            "plughw:0,x",
+            "plughw:0,3,1",
+            "plugwh:0,3",
+            "",
+        ] {
+            assert_eq!(
+                AlsaSound::new(name).write(&[0]),
+                Err(NoSound::Broken),
+                "{name}"
+            );
+            assert!(AlsaSound::check_name(name).is_err(), "{name}");
+        }
+        assert!(AlsaSound::check_name("null").is_err());
     }
 }

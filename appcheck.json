@@ -7,6 +7,13 @@
       "env": { "HEADLAND_AUDIO_DEVICE": "null" },
       "maxMs": 30,
       "maxMb": 5
+    },
+    {
+      "name": "start with a full trace",
+      "run": ["target/release/headland-shell", "--check"],
+      "env": { "HEADLAND_AUDIO_DEVICE": "null", "HEADLAND_SPEECH_TRACE": "target/full-trace/trace" },
+      "maxMs": 30,
+      "maxMb": 5
     }
   ],
   "files": [{ "path": "target/release/headland-shell", "maxMb": 4, "selfContained": true }]
