@@ -121,7 +121,9 @@ The owner of the computer is always the final authority. There is no mode in whi
 
 ### Prompts that cannot be faked
 
-Security prompts use a reserved voice and sound that no app, helper or agent is able to produce. Approvals that matter need a key press on the physical keyboard, which a helper or an agent cannot send.
+Security prompts use a reserved voice and sound that no app, helper or agent is able to produce. Approvals that matter need a press on a physical control that the owner has set up, which a helper or an agent cannot send. In the first release that is the computer's own keyboard. Later a switch connected by cable counts just as much, but one connected by Bluetooth does not. A voice alone never approves anything serious.
+
+Nothing requires two keys at once: every key combination also has a way that needs only single presses.
 
 ### Signing in
 
@@ -174,14 +176,17 @@ The order after the second step may change with what the tester uses most.
 
 ## Later: using Headland by voice
 
-An owner who chooses to can do everything by speaking, from opening an app to writing in it. For example: "Open Notes. Create a new note. Today I read 1984. It was a great book. Tomorrow I'm going to read Moby Dick."
+An owner who chooses to can do everything by speaking, from opening an app to writing in it. For example: "Open Notes. Create a new note. Write today I read 1984. It was a great book. Tomorrow I'm going to read Moby Dick."
 
 - Voice is a choice and is off until the owner turns it on. The keyboard always works as well.
 - Each place already states what it contains and what can be done there. Spoken commands come from that same structure, so they work in every app and need no AI assistant.
 - Speech is recognized on the computer itself, without a network connection. Recordings are not kept.
-- The microphone listens only while the owner holds down a key. For longer dictation, one press starts it and another stops it. The owner can always tell when it is listening.
-- Headland reads back what it understood, because a wrong word cannot be seen. Correcting a word and undoing a command work by voice too.
-- Anything that deletes, sends or shuts down asks first.
+- The microphone listens only while the owner holds down a key. For longer dictation, one press starts it and another stops it. One sound says that it is listening and a different one that it has stopped.
+- There are two talk keys. One only writes and the other only gives commands, so Headland never guesses which was meant. After a command, the word "write" turns the rest into text. The blind tester also tries a version with one key before this is settled.
+- Headland reads back what it wrote and says what it did, because a wrong word cannot be seen. Correcting a word and undoing a command work by voice too.
+- Anything that can be undone, such as deleting a sentence, happens at once. Sending, deleting for good and shutting down ask first.
+- Passwords are not dictated unless the owner turns that on.
+- Someone who can use one switch, such as a large button or a foot pedal, uses it to start and stop listening and to approve. Someone who can use none starts listening with a spoken phrase. Their serious approvals need a second device that they control, because a voice can be recorded or imitated.
 
 The notes app is the first place to try it, once it works well from the keyboard.
 
@@ -190,8 +195,7 @@ The notes app is the first place to try it, once it works well from the keyboard
 - The default voice and speech rate. Headland ships only voices it has the right to distribute. eSpeak NG is the starting default, and an owner may add a voice they have licensed.
 - Which computer is the first on the supported list.
 - How early braille must be proven.
-- How someone who cannot press a key could use Headland by voice and give approvals. A voice can be recorded or imitated, and a video playing in the room can speak.
-- How Headland tells a command from words that belong in the text.
+- How someone who can use no switch and has no second device gives serious approvals.
 
 ## Before any public release
 
