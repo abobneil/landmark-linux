@@ -9,7 +9,8 @@ use std::ptr::null_mut;
 use crate::{NoSound, SAMPLE_RATE, Sound};
 
 /// The devices that can be asked for by name. "plug" converts to what the sound
-/// card can play. "null" swallows everything, for tests without a sound card.
+/// card can play. "null" swallows everything, for tests without a sound card,
+/// after the same conversion that most cards need.
 const DEVICES: &CStr = c"
 pcm.plughw {
     @args [ CARD DEV ]
@@ -19,7 +20,10 @@ pcm.plughw {
     slave.pcm { type hw card $CARD device $DEV }
 }
 pcm.default { type plug slave.pcm { type hw card 0 device 0 } }
-pcm.null { type null }
+pcm.null {
+    type plug
+    slave { pcm { type null } format S32_LE rate 48000 channels 2 }
+}
 ctl.hw {
     @args [ CARD ]
     @args.CARD { type string default 0 }
@@ -31,6 +35,7 @@ ctl.hw {
 /// How much sound waits in the device. This is the smallest part of the delay
 /// between a key and its words that we choose ourselves.
 const BUFFER_MICROSECONDS: c_uint = 20_000;
+const PERIOD_MICROSECONDS: c_uint = 5_000;
 
 /// An HDMI screen swallows the first moment of sound after it was silent. It
 /// gets silence to swallow, so that no word is lost.
@@ -43,7 +48,7 @@ const WRITES_BETWEEN_LOOKS: u32 = 20;
 // the library knows.
 const PLAYBACK: c_int = 0;
 const FORMAT_S16_LE: c_int = 2;
-const ACCESS_RW_INTERLEAVED: c_int = 3;
+const INTERLEAVED: c_int = 3;
 const INTERFACE_PCM: c_int = 3;
 
 #[link(name = "asound", kind = "static")]
@@ -63,15 +68,45 @@ unsafe extern "C" {
         mode: c_int,
         config: *mut c_void,
     ) -> c_int;
-    fn snd_pcm_set_params(
+    fn snd_pcm_hw_params_malloc(wanted: *mut *mut c_void) -> c_int;
+    fn snd_pcm_hw_params_free(wanted: *mut c_void);
+    fn snd_pcm_hw_params_any(pcm: *mut c_void, wanted: *mut c_void) -> c_int;
+    fn snd_pcm_hw_params_set_access(pcm: *mut c_void, wanted: *mut c_void, access: c_int) -> c_int;
+    fn snd_pcm_hw_params_set_format(pcm: *mut c_void, wanted: *mut c_void, format: c_int) -> c_int;
+    fn snd_pcm_hw_params_set_channels(
         pcm: *mut c_void,
-        format: c_int,
-        access: c_int,
-        channels: c_uint,
-        rate: c_uint,
-        soft_resample: c_int,
-        latency: c_uint,
+        wanted: *mut c_void,
+        count: c_uint,
     ) -> c_int;
+    fn snd_pcm_hw_params_set_rate(
+        pcm: *mut c_void,
+        wanted: *mut c_void,
+        rate: c_uint,
+        direction: c_int,
+    ) -> c_int;
+    fn snd_pcm_hw_params_set_period_time_near(
+        pcm: *mut c_void,
+        wanted: *mut c_void,
+        microseconds: *mut c_uint,
+        direction: *mut c_int,
+    ) -> c_int;
+    fn snd_pcm_hw_params_set_buffer_time_near(
+        pcm: *mut c_void,
+        wanted: *mut c_void,
+        microseconds: *mut c_uint,
+        direction: *mut c_int,
+    ) -> c_int;
+    fn snd_pcm_hw_params(pcm: *mut c_void, wanted: *mut c_void) -> c_int;
+    fn snd_pcm_hw_params_get_buffer_size(wanted: *const c_void, samples: *mut c_ulong) -> c_int;
+    fn snd_pcm_sw_params_malloc(wanted: *mut *mut c_void) -> c_int;
+    fn snd_pcm_sw_params_free(wanted: *mut c_void);
+    fn snd_pcm_sw_params_current(pcm: *mut c_void, wanted: *mut c_void) -> c_int;
+    fn snd_pcm_sw_params_set_start_threshold(
+        pcm: *mut c_void,
+        wanted: *mut c_void,
+        samples: c_ulong,
+    ) -> c_int;
+    fn snd_pcm_sw_params(pcm: *mut c_void, wanted: *mut c_void) -> c_int;
     fn snd_pcm_writei(pcm: *mut c_void, samples: *const c_void, count: c_ulong) -> c_long;
     fn snd_pcm_delay(pcm: *mut c_void, samples: *mut c_long) -> c_int;
     fn snd_pcm_close(pcm: *mut c_void) -> c_int;
@@ -148,23 +183,20 @@ impl Config {
 
         let (mut config, mut input) = (null_mut(), null_mut());
         let text = DEVICES.to_bytes();
-        // SAFETY: the pointers are to variables that outlive the calls, and the
-        // text has the length given. `quiet` is called with arguments, which a
-        // C function may leave alone on this processor.
-        let loaded = unsafe {
-            snd_lib_error_set_handler(quiet);
-            check(snd_config_top(&mut config))
-                .and_then(|_| {
-                    check(snd_input_buffer_open(
-                        &mut input,
-                        text.as_ptr().cast(),
-                        text.len() as isize,
-                    ))
-                })
-                .and_then(|_| check(snd_config_load(config, input)))
-                .and_then(|_| check(snd_input_close(input)))
+        let (start, length) = (text.as_ptr().cast(), text.len() as isize);
+        let mut load = || {
+            // SAFETY: the pointers are to variables that outlive the calls, and
+            // the text has the length given. `quiet` is called with arguments,
+            // which a C function may leave alone on this processor.
+            unsafe {
+                snd_lib_error_set_handler(quiet);
+                check(snd_config_top(&mut config))?;
+                check(snd_input_buffer_open(&mut input, start, length))?;
+                check(snd_config_load(config, input))?;
+                check(snd_input_close(input))
+            }
         };
-        if let Err(problem) = loaded {
+        if let Err(problem) = load() {
             panic!("the list of sound devices is wrong: {}", problem.text);
         }
         Self(config)
@@ -182,21 +214,57 @@ impl Device {
         Ok(Self(pcm))
     }
 
-    /// The device starts to play once its buffer is full.
+    /// Not with snd_pcm_set_params: when the rate has to be converted, that
+    /// fails on real sound cards.
     fn prepare(&self) -> Result<(), Problem> {
-        // SAFETY: the device is open.
-        check(unsafe {
-            snd_pcm_set_params(
-                self.0,
-                FORMAT_S16_LE,
-                ACCESS_RW_INTERLEAVED,
-                1,
-                SAMPLE_RATE,
-                1,
-                BUFFER_MICROSECONDS,
-            )
-        })?;
-        Ok(())
+        let pcm = self.0;
+        let (mut hardware, mut software) = (null_mut(), null_mut());
+        let (mut period, mut buffer) = (PERIOD_MICROSECONDS, BUFFER_MICROSECONDS);
+        let mut size = 0;
+        let mut set = || {
+            // SAFETY: the device is open, and the pointers are valid for the
+            // length of the calls.
+            unsafe {
+                check(snd_pcm_hw_params_malloc(&mut hardware))?;
+                check(snd_pcm_hw_params_any(pcm, hardware))?;
+                check(snd_pcm_hw_params_set_access(pcm, hardware, INTERLEAVED))?;
+                check(snd_pcm_hw_params_set_format(pcm, hardware, FORMAT_S16_LE))?;
+                check(snd_pcm_hw_params_set_channels(pcm, hardware, 1))?;
+                check(snd_pcm_hw_params_set_rate(pcm, hardware, SAMPLE_RATE, 0))?;
+                let no = null_mut();
+                check(snd_pcm_hw_params_set_period_time_near(
+                    pcm,
+                    hardware,
+                    &mut period,
+                    no,
+                ))?;
+                check(snd_pcm_hw_params_set_buffer_time_near(
+                    pcm,
+                    hardware,
+                    &mut buffer,
+                    no,
+                ))?;
+                check(snd_pcm_hw_params(pcm, hardware))?;
+                check(snd_pcm_hw_params_get_buffer_size(hardware, &mut size))?;
+
+                // Start to play once the buffer is half full.
+                check(snd_pcm_sw_params_malloc(&mut software))?;
+                check(snd_pcm_sw_params_current(pcm, software))?;
+                check(snd_pcm_sw_params_set_start_threshold(
+                    pcm,
+                    software,
+                    size / 2,
+                ))?;
+                check(snd_pcm_sw_params(pcm, software))
+            }
+        };
+        let done = set();
+        // SAFETY: both are null or were made above, and are not used again.
+        unsafe {
+            snd_pcm_hw_params_free(hardware);
+            snd_pcm_sw_params_free(software);
+        }
+        done.map(|_| ())
     }
 
     fn write(&self, mut samples: &[i16]) -> Result<(), Problem> {
