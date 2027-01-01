@@ -1,0 +1,30 @@
+name: A correction
+description: Report something in a project document that is wrong, unclear or badly worded.
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping keep the project's documents right. This includes language about blindness or low vision that does not fit.
+
+        Only the first two questions are required.
+  - type: input
+    id: document
+    attributes:
+      label: Which document?
+      description: For example, the README, the contributing guide or the code of conduct. Name the section if you can.
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong or unclear?
+      description: Quote the words in question if you can.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: What should it say instead?
+    validations:
+      required: false

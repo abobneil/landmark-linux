@@ -1,0 +1,33 @@
+name: An idea
+description: Suggest something Landmark Linux should do.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the idea. Landmark Linux is at the planning stage, so this is the best time to suggest one.
+
+        This issue will be public. Please leave out private details about yourself or the people you help.
+
+        Only the first question is required.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should Landmark Linux do?
+      description: Describe it by what a person would hear, feel or do, not only by how it would look.
+    validations:
+      required: true
+  - type: textarea
+    id: who
+    attributes:
+      label: Who would it help, and how?
+      description: For example, a blind person installing the system alone, or a family member helping from another city.
+    validations:
+      required: false
+  - type: textarea
+    id: today
+    attributes:
+      label: How is this handled today?
+      description: If you manage this another way at the moment, or another system already does it well, tell us.
+    validations:
+      required: false

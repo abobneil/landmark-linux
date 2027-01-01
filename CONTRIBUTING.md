@@ -14,6 +14,8 @@ You do not need to be a programmer to contribute.
 
 Open an issue at https://github.com/abobneil/landmark-linux/issues. Before you do, search the existing issues to see whether someone has already raised the same thing, and add to that issue if so.
 
+When you start a new issue, GitHub offers a short form for each of the three kinds below. Most questions on each form are optional. You can also start from a blank issue.
+
 Useful issues at this stage:
 
 - **A problem you have lived.** Describe a moment when a computer stopped you and you needed sighted help. Say what you were trying to do, what you were using, and where it went wrong.

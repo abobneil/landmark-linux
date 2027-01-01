@@ -1,0 +1,40 @@
+name: A problem you have lived
+description: Tell us about a time a computer stopped you and you needed sighted help.
+labels: ["experience"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for sharing this. Stories like yours decide what Landmark Linux builds first.
+
+        This issue will be public. Please leave out private details such as full names, addresses or medical information. Paste any error message as text, not as a screenshot.
+
+        Only the first two questions are required.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What were you trying to do?
+      description: For example, install a system, update it, set up a printer, or use a particular app.
+    validations:
+      required: true
+  - type: textarea
+    id: barrier
+    attributes:
+      label: What stopped you?
+      description: Say what happened, and what the computer said or did not say. Include the exact words of any message if you have them.
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: What were you using?
+      description: The operating system, and any screen reader, braille display, magnifier or app involved. Leave this blank if you do not know.
+    validations:
+      required: false
+  - type: textarea
+    id: outcome
+    attributes:
+      label: How did it end?
+      description: For example, someone sighted helped, you found another way, or you gave up.
+    validations:
+      required: false
