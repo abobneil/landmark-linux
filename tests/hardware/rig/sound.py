@@ -15,7 +15,8 @@ TICK = RATE // 100       # 10 ms
 HOLE = RATE // 200       # 5 ms: the steps in which a dropout is looked for
 AUDIBLE = 60             # of 32768. An idle HDMI link records as 2 or less
 TOO_QUIET = 1000         # a peak below this cannot be heard at a normal volume
-ALIKE = 0.90             # correlation from which a piece counts as the same sound
+ALIKE = 0.90             # correlation from which a piece counts as the same sound. Through the KVM the
+                         # right words gave 0.96 or more; one wrong digit still failed at a limit of 0.5
 LOCATE = RATE // 4        # how much of the reference is used to find where the speech begins
 DRIFT = 4                # samples a piece may move against the one before: 0.5% too fast or slow.
                          # ALSA's rate conversion alone can be 0.2% off, which nobody can hear
@@ -117,11 +118,10 @@ def compare(heard, source, rate, earliest, latest, over=None, stopped=None):
     # with a reference of that speed: in a hiss, half a sample of difference already matters.
     speed = _speed(heard, reference[first:last + 1], start)
     adjusted = round(rate / (1 + speed) / 10) * 10 if speed else rate
-    exact = resample(source, adjusted)
-    between = resample(source, adjusted, shift=0.5)
-    first = first * len(exact) // len(reference)
-    last = min(last * len(exact) // len(reference), len(exact) - 1)
-    match = _follow(heard, exact[first:last + 1], between[first:last + 1], start, loud, stopped)
+    versions = [resample(source, adjusted, shift=quarter / 4) for quarter in range(4)]
+    scale = len(versions[0]) / len(reference)
+    first, last = int(first * scale), min(int(last * scale), len(versions[0]) - 1)
+    match = _follow(heard, [v[first:last + 1] for v in versions], start, loud, stopped)
     match.speed = speed
     return match
 
@@ -139,7 +139,9 @@ def _speed(heard, reference, start):
     return (trail[-1][1] - trail[0][1]) / (trail[-1][0] - trail[0][0])
 
 
-def _follow(heard, exact, between, start, loud, stopped):
+def _follow(heard, versions, start, loud, stopped):
+    """`versions` is the reference, and the same moved by one, two and three quarters of a sample."""
+    exact = versions[0]
     scores, position = [], start
     for at in range(0, len(exact) - TICK + 1, PIECE):
         piece = exact[at:at + PIECE]
@@ -152,8 +154,7 @@ def _follow(heard, exact, between, start, loud, stopped):
                 return Match(f"there is sound in the pause {here:.1f} seconds into the speech", start)
             continue
         near = range(position + at - DRIFT, position + at + DRIFT + 1)
-        score, found = max(best_lag(heard, piece, near), best_lag(heard, between[at:at + PIECE], near),
-                           key=lambda pair: pair[0])
+        score, found = max((best_lag(heard, v[at:at + PIECE], near) for v in versions), key=lambda pair: pair[0])
         if score < ALIKE:
             if not part or max(map(abs, part)) < loud / 50:
                 return Match(f"the speech drops out {here:.1f} seconds in", start, likeness=score)
