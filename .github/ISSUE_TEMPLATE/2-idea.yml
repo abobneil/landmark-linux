@@ -1,11 +1,11 @@
 name: An idea
-description: Suggest something Landmark Linux should do.
+description: Suggest something Headland should do.
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thank you for the idea. Landmark Linux is at the planning stage, so this is the best time to suggest one.
+        Thank you for the idea. Headland is at the planning stage, so this is the best time to suggest one.
 
         This issue will be public. Please leave out private details about yourself or the people you help.
 
@@ -13,7 +13,7 @@ body:
   - type: textarea
     id: idea
     attributes:
-      label: What should Landmark Linux do?
+      label: What should Headland do?
       description: Describe it by what a person would hear, feel or do, not only by how it would look.
     validations:
       required: true

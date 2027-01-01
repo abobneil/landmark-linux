@@ -1,6 +1,6 @@
-# Contributing to Landmark Linux
+# Contributing to Headland
 
-Thank you for wanting to help. Landmark Linux is at the planning stage, so there is no code to build yet. What the project needs most right now is experience and ideas.
+Thank you for wanting to help. Headland is at the planning stage, so there is no code to build yet. What the project needs most right now is experience and ideas.
 
 ## Who we want to hear from
 
@@ -12,14 +12,14 @@ You do not need to be a programmer to contribute.
 
 ## How to contribute now
 
-Open an issue at https://github.com/abobneil/landmark-linux/issues. Before you do, search the existing issues to see whether someone has already raised the same thing, and add to that issue if so.
+Open an issue at https://github.com/abobneil/headland-os/issues. Before you do, search the existing issues to see whether someone has already raised the same thing, and add to that issue if so.
 
 When you start a new issue, GitHub offers a short form for each of the three kinds below. Most questions on each form are optional. You can also start from a blank issue.
 
 Useful issues at this stage:
 
 - **A problem you have lived.** Describe a moment when a computer stopped you and you needed sighted help. Say what you were trying to do, what you were using, and where it went wrong.
-- **An idea.** Describe what Landmark Linux should do and who it would help.
+- **An idea.** Describe what Headland should do and who it would help.
 - **A correction.** If the README or another document is wrong, unclear or uses language that does not fit, say so.
 
 Please leave out private details about yourself or the people you help, such as full names, addresses or medical information. Issues are public.
@@ -59,6 +59,6 @@ Everyone taking part is expected to follow the [code of conduct](CODE_OF_CONDUCT
 
 ## License of your contributions
 
-Landmark Linux is licensed under the GNU General Public License, version 3 or any later version. By contributing, you agree that your contribution is released under the same license. The full text is in [LICENSE](LICENSE).
+Headland is licensed under the GNU General Public License, version 3 or any later version. By contributing, you agree that your contribution is released under the same license. The full text is in [LICENSE](LICENSE).
 
 Only contribute work that you wrote yourself or that you have the right to submit under this license.

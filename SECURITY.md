@@ -1,10 +1,10 @@
 # Security policy
 
-Landmark Linux is meant to let trusted people and AI agents help someone use their computer. A weakness in that help could give a stranger access to the computer of a person who cannot easily see what is happening on it. We take security and privacy reports seriously.
+Headland is meant to let trusted people and AI agents help someone use their computer. A weakness in that help could give a stranger access to the computer of a person who cannot easily see what is happening on it. We take security and privacy reports seriously.
 
 ## Where the project stands
 
-Landmark Linux is at the planning stage. There is no released software, so there are no supported versions yet. This policy covers everything in this repository, and it will grow when there is software to run.
+Headland is at the planning stage. There is no released software, so there are no supported versions yet. This policy covers everything in this repository, and it will grow when there is software to run.
 
 ## Reporting a problem privately
 
@@ -12,7 +12,7 @@ Do not open a public issue for a security or privacy vulnerability.
 
 Report it through GitHub's private reporting form:
 
-1. Go to https://github.com/abobneil/landmark-linux/security/advisories/new
+1. Go to https://github.com/abobneil/headland-os/security/advisories/new
 2. Describe the problem and send the form.
 
 You need to be signed in to GitHub. Only the project's maintainers can read your report.
