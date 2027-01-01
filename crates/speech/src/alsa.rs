@@ -32,7 +32,8 @@ ctl.hw {
 }
 ";
 
-const WRONG_NAME: &str = "no such name. \"plughw:0,3\" is the third device of the first sound card";
+const WRONG_NAME: &str =
+    "no such name. Use \"default\", or \"plughw:0,3\" for device 3 of sound card 0";
 
 /// How much sound waits in the device. This is the smallest part of the delay
 /// between a key and its words that we choose ourselves.
@@ -72,13 +73,6 @@ unsafe extern "C" {
     );
 
     fn snd_config_top(config: *mut *mut c_void) -> c_int;
-    fn snd_config_delete(config: *mut c_void) -> c_int;
-    fn snd_config_search_definition(
-        config: *mut c_void,
-        base: *const c_char,
-        name: *const c_char,
-        result: *mut *mut c_void,
-    ) -> c_int;
     fn snd_config_load(config: *mut c_void, input: *mut c_void) -> c_int;
     fn snd_input_buffer_open(input: *mut *mut c_void, text: *const c_char, size: isize) -> c_int;
     fn snd_input_close(input: *mut c_void) -> c_int;
@@ -222,37 +216,22 @@ impl Config {
         }
         Self(config)
     }
+}
 
-    /// Whether the name is one of `DEVICES` with arguments it can take. The
-    /// library gives the same error for a wrong name as for a sound card that is
-    /// not there, and for a wrong name nobody should wait.
-    fn knows(&self, name: &str) -> bool {
-        let (device, arguments) = name.split_once(':').unwrap_or((name, ""));
-        // The library also takes names with dots, such as "pcm.null", and finds
-        // any part of `DEVICES` by them.
-        let plain = |c: char| c.is_ascii_alphanumeric() || "=,_".contains(c);
-        let too_large = |part: &str| part.parse().is_ok_and(|number: u64| number > 31);
-        if !["default", "plughw", "null"].contains(&device)
-            || !arguments.chars().all(plain)
-            || arguments.matches(',').count() > 1
-            || arguments.matches("DEV=").count() > 1
-            || arguments.split([',', '=']).any(too_large)
-        {
-            return false;
-        }
-        let name = CString::new(name).expect("there is no zero in it");
-        let mut found = null_mut();
-        // SAFETY: the texts end with a zero, and what was found is a copy that
-        // is not used again.
-        unsafe {
-            let (kind, name) = (c"pcm".as_ptr(), name.as_ptr());
-            let answer = snd_config_search_definition(self.0, kind, name, &mut found);
-            if answer >= 0 {
-                snd_config_delete(found);
-            }
-            answer >= 0
-        }
-    }
+/// Whether the name is "default", "null", or "plughw:" with the name or number
+/// of a sound card and the number of a device on it. ALSA takes much more, such
+/// as "pcm.null" and "plughw:0,0x20", and plays to something else than meant or
+/// gives the same error as for a sound card that is not there.
+fn is_known(name: &str) -> bool {
+    let number = |text: &str| (0..32).any(|number| number.to_string() == text);
+    let word = |text: &str| {
+        text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && text.contains(|c: char| !c.is_ascii_digit())
+    };
+    let plughw = name.strip_prefix("plughw:");
+    let parts = plughw.and_then(|parts| parts.split_once(','));
+    ["default", "null"].contains(&name)
+        || parts.is_some_and(|(card, device)| (number(card) || word(card)) && number(device))
 }
 
 /// An open device that plays. Closed when dropped.
@@ -432,11 +411,10 @@ impl AlsaSound {
     /// `name` is a device in `DEVICES`, such as "plughw:0,3". The sound card
     /// need not be there yet: at startup the shell is ready before it is.
     pub fn new(name: &str) -> Self {
-        let config = Config::load();
         Self {
             name: name.into(),
-            known: config.knows(name),
-            config,
+            known: is_known(name),
+            config: Config::load(),
             open: None,
             last_problem: String::new(),
         }
@@ -445,11 +423,10 @@ impl AlsaSound {
     /// What is wrong with the name, for a person who sets it. Says nothing
     /// about whether there is such a sound card now.
     pub fn check_name(name: &str) -> Result<(), String> {
-        if name.starts_with("null") {
+        if name == "null" {
             return Err("nobody hears \"null\". It is for tests".into());
         }
-        let known = Config::load().knows(name);
-        known.then_some(()).ok_or(WRONG_NAME.into())
+        is_known(name).then_some(()).ok_or(WRONG_NAME.into())
     }
 
     fn open(&self) -> Result<Open, Problem> {
@@ -534,7 +511,7 @@ mod tests {
         sound.write(&[0; 2000]).unwrap();
         assert!(sound.waiting().is_ok());
         // No computer has this many sound cards.
-        for name in ["plughw:31,7", "plughw:CARD=31,DEV=7"] {
+        for name in ["plughw:31,7", "plughw:No_such_card,31"] {
             assert_eq!(AlsaSound::new(name).write(&[0]), Err(NoSound::Absent));
             assert_eq!(AlsaSound::check_name(name), Ok(()));
         }
@@ -555,12 +532,22 @@ mod tests {
             "plughw:0,4294967299",
             "plughw:0,3,DEV=0",
             "plughw:DEV=3,DEV=0",
+            "plughw:DEV=3,0",
+            "plughw:CARD=0,DEV=3",
+            "plughw:0,0x20",
+            "plughw:0,010",
+            "plughw:0,",
+            "plughw:,0",
+            "plughw:32,0",
+            "plughw:0",
+            "plughw",
             "plughw:0,3.slave.pcm",
             "pcm.null",
             "pcm.null.slave.pcm",
             "pcm.plughw:0,3",
             "default.slave.pcm",
             "null.slave.pcm",
+            "null:",
             "default\0",
             "",
         ] {
@@ -571,8 +558,6 @@ mod tests {
             );
             assert!(AlsaSound::check_name(name).is_err(), "{name}");
         }
-        for name in ["null", "null:"] {
-            assert!(AlsaSound::check_name(name).is_err(), "{name}");
-        }
+        assert!(AlsaSound::check_name("null").is_err());
     }
 }

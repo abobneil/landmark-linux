@@ -11,7 +11,8 @@
 #   HEADLAND_TARGET        where to install
 #   HEADLAND_SSH           how to reach it, if not plain "ssh"
 # These are written to /etc/headland/shell.env on the computer, if set:
-#   HEADLAND_AUDIO_DEVICE  ALSA device, such as plughw:0,3
+#   HEADLAND_AUDIO_DEVICE  "default", or "plughw:" with the number or name of a
+#                          sound card and the number of a device: plughw:0,3
 #   HEADLAND_SPEECH_TRACE  record everything spoken and typed in this file
 #   HEADLAND_SHUT_DOWN     "reboot" on a test machine that nobody can turn on
 set -euo pipefail
