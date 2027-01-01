@@ -103,9 +103,9 @@ class Match:
 
 
 @functools.lru_cache(maxsize=64)
-def _trimmed(source, rate):
+def _trimmed(data, rate):
     """(the audible part, samples of soft sound before it, peak) of a reference, at RATE."""
-    reference = resample(source, rate)
+    reference = resample(array.array("h", data), rate)
     loud = max(map(abs, reference))
     first = next(i for i, s in enumerate(reference) if abs(s) > loud / 100)
     last = len(reference) - next(i for i, s in enumerate(reversed(reference)) if abs(s) > loud / 100)
@@ -114,17 +114,17 @@ def _trimmed(source, rate):
 
 
 @functools.lru_cache(maxsize=64)
-def _reference_loudness(source, rate):
-    return loudness(_trimmed(source, rate)[0])
+def _reference_loudness(data, rate):
+    return loudness(_trimmed(data, rate)[0])
 
 
-def compare(heard, source, rate, earliest, latest, over=None, stopped=None):
-    """Look for the speech `source` in `heard`, beginning between the samples `earliest` and `latest`.
+def compare(heard, data, rate, earliest, latest, over=None, stopped=None):
+    """Look for the speech `data` in `heard`, beginning between the samples `earliest` and `latest`.
 
-    `source` has `rate` samples a second. By the sample `over` the speech should have ended. With
+    `data` is 16-bit mono sound with `rate` samples a second. By the sample `over` the speech should have ended. With
     `stopped`, it was interrupted at about that sample of `heard`: only what came before counts.
     """
-    reference, lead, loud = _trimmed(tuple(source), rate)
+    reference, lead, loud = _trimmed(data, rate)
 
     earliest = max(0, earliest)
     end = (latest + len(reference) + RATE // 10) if stopped is None else stopped
@@ -137,7 +137,7 @@ def compare(heard, source, rate, earliest, latest, over=None, stopped=None):
 
     heard_steps = loudness(heard[earliest:end])
     if stopped is None:
-        wanted_steps = _reference_loudness(tuple(source), rate)
+        wanted_steps = _reference_loudness(data, rate)
     else:
         # The moment of the interruption is known only roughly, so leave out the last 50 ms.
         count = max(PIECE, (stopped - earliest) // HOP - 20)
@@ -245,10 +245,10 @@ def _dropout(heard, reference, start, lags):
     return None
 
 
-def loud_moment(source, rate, after):
+def loud_moment(data, rate, after):
     """The first moment, in seconds from the first sound, from `after` on in which the speech is loud
     for 120 ms. Interrupting it in a pause would prove nothing."""
-    reference = resample(source, rate)
+    reference = resample(array.array("h", data), rate)
     first = next(i for i, s in enumerate(reference) if abs(s) > 32)
     levels = peaks(reference[first:])
     for i in range(int(after * 100), len(levels) - 12):

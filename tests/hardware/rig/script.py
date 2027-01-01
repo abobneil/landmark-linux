@@ -59,9 +59,29 @@ PATTERNS = [
 ACTIONS = {"restart shell", "restart computer", "press", "type"}
 
 
-def steps_since_action(steps):
-    last = max((i for i, s in enumerate(steps) if s.kind in ACTIONS), default=0)
-    return steps[last + 1:]
+def misplaced(step, steps):
+    """Why `step` cannot follow `steps`, or "". A line that would not be checked is never accepted."""
+    before = steps[-1] if steps else None
+    acting = step.kind in ACTIONS
+    if step.kind.startswith("restart") != (not steps):
+        return "a test starts with 'restart Headland' or 'restart the computer', and has only one of them"
+    if not before:
+        return ""
+    if before.kind == "key to sound":
+        return "'expect key to sound within the limit' has to be the last step"
+    if before.interrupted and not acting:
+        return "after 'expect interrupted' comes the key press that interrupts"
+    if before.unspoken and not (step.kind == "sound" and step.interrupted):
+        return "after 'expect unspoken' comes 'expect interrupted sound'"
+    if before.kind == "silence" and not acting and step.kind != "key to sound":
+        return "after 'expect silence' comes the next key press"
+    if step.unspoken and not before.kind.startswith("restart"):
+        return "'expect unspoken' comes right after the restart"
+    if step.kind == "sound" and not (before.kind.startswith("restart") or before.unspoken):
+        return "only the startup sound can be expected, right after the restart"
+    if step.key_limit and before.kind != "press":
+        return "the key to sound limit is for the first words after a key press"
+    return ""
 
 
 def parse(source, path=""):
@@ -90,17 +110,11 @@ def parse(source, path=""):
             raise ScriptError(f"{where}: {error}")
         if kind == "type" and not all(c in keyboard.CHARACTERS for c in step.text):
             raise ScriptError(f"{where}: the KVM's US keyboard cannot type that")
-        if not steps and kind not in ("restart shell", "restart computer"):
-            raise ScriptError(f"{where}: a test starts with 'restart Headland' or 'restart the computer'")
-        if steps and kind == "restart computer":
-            raise ScriptError(f"{where}: 'restart the computer' can only be the first step")
-        if steps and steps[-1].kind == "key to sound":
-            raise ScriptError(f"{where}: 'expect key to sound within the limit' has to be the last step")
-        if kind not in ACTIONS and any(s.interrupted for s in steps_since_action(steps)):
-            raise ScriptError(f"{where}: after 'expect interrupted' comes the key press that interrupts")
+        if problem := misplaced(step, steps):
+            raise ScriptError(f"{where}: {problem}")
         steps.append(step)
     if not name or not steps:
         raise ScriptError(f"{path}: a test needs a 'Test:' line and steps")
-    if steps[-1].interrupted:
-        raise ScriptError(f"{path} line {steps[-1].line}: after 'expect interrupted' comes the key press that interrupts")
+    if steps[-1].interrupted or steps[-1].unspoken:
+        raise ScriptError(f"{path} line {steps[-1].line}: the key press that interrupts is missing")
     return Test(name, steps)

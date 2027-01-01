@@ -17,7 +17,7 @@ SETTLE = 0.4         # quiet time after the last expected speech, in which an ex
 BEFORE, AFTER = 0.05, 0.7   # the sound begins this much around the moment the trace says it started
 INTO_SOUND = 0.1     # how far into a sound the key is pressed that interrupts it
 STOPS = 0.15         # interrupted speech has to be silent this long after the key press
-SIGNAL = 0.6          # a sound that is not speech is no longer than this
+SIGNAL = 0.35         # the startup sound is no longer than this
 
 
 @dataclass
@@ -87,11 +87,8 @@ def quote(items):
     return ", ".join(f'"{x}"' for x in items)
 
 
-def word_problems(group, until=float("inf")):
-    """The exact words, in order: nothing missing, nothing extra, nothing cut off by surprise.
-
-    `until` is when the next key was sent: no speech that it interrupts can end before.
-    """
+def word_problems(group):
+    """The exact words, in order: nothing missing, nothing extra, nothing cut off by surprise."""
     wanted = [s for s in group.expected if s.kind == "expect"]
     got = group.utterances
     texts = [u.text for u in got]
@@ -118,15 +115,16 @@ def word_problems(group, until=float("inf")):
                                                              "failed: the shell could not speak it")))
         elif step.failed:
             continue
-        elif step.unspoken:
-            if "started" in times or "cancelled" not in times:
-                problems.append((step.line, f'"{item.text}" should have been dropped before it began'))
+        elif step.unspoken and ("started" in times or "cancelled" not in times):
+            problems.append((step.line, f'"{item.text}" should have been dropped before it began'))
+        elif step.unspoken and times["cancelled"] >= group.until - 0.005:
+            continue
         elif step.interrupted and "cancelled" not in times:
             problems.append((step.line, f'"{item.text}" was not interrupted'))
         elif step.interrupted and "started" not in times:
             problems.append((step.line, f'"{item.text}" was announced but never started'))
-        elif step.interrupted and times["cancelled"] < until - 0.005:
-            problems.append((step.line, f'"{item.text}" stopped before the key that should interrupt it was pressed'))
+        elif (step.interrupted or step.unspoken) and times["cancelled"] < group.until - 0.005:
+            problems.append((step.line, f'"{item.text}" was cancelled before the key that should interrupt it was pressed'))
         elif not step.interrupted and "cancelled" in times:
             problems.append((step.line, f'"{item.text}" was cancelled before it was finished'))
         elif not step.interrupted and not ("started" in times and "finished" in times):
@@ -254,7 +252,7 @@ class Runner:
             if step.interrupted:
                 # Let enough of it sound to recognise it. The next action then interrupts a loud part.
                 rate, data = self.target.reference(step.text, self.speed)
-                moment = sound.loud_moment(array.array("h", data), rate, 0.45)
+                moment = sound.loud_moment(data, rate, 0.45)
                 begun = spoken[count - 1].times.get("started", time.monotonic())
                 time.sleep(max(0.0, begun + moment - time.monotonic()))
                 return True
@@ -295,7 +293,7 @@ class Runner:
                 if traced != wanted:
                     fail(group.action.line, f"{group.action.text} was pressed: the trace should say {quote(wanted)}, "
                                             f"it says {quote(traced) or 'nothing'}")
-            problems = word_problems(group, group.until)
+            problems = word_problems(group)
             for line, text in problems:
                 fail(line, text)
             if problems or result.failures:
@@ -386,7 +384,6 @@ class Runner:
                 started = item.times["started"]
                 stopped = position(item.times["cancelled"]) if step.interrupted else None
                 ref_rate, ref_data = self.target.reference(item.text, rate)
-                reference = array.array("h", ref_data)
                 # First, because clipping also bends the wave until it no longer matches the words.
                 ended = item.times.get("finished", item.times.get("cancelled"))
                 a, b = recording.sample_at(started), recording.sample_at(ended)
@@ -394,7 +391,7 @@ class Runner:
                 if flat > 8:
                     fail(step.line, f'"{item.text}": the sound is clipped, {flat} samples are at full scale')
                     return
-                match = sound.compare(heard, reference, ref_rate, max(previous_end, position(started - BEFORE)),
+                match = sound.compare(heard, ref_data, ref_rate, max(previous_end, position(started - BEFORE)),
                                       position(started + AFTER), position(ended + BEFORE), stopped)
                 if match.problem:
                     fail(step.line, f'"{item.text}": {match.problem}')

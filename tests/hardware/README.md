@@ -27,7 +27,7 @@ The first step is one of these:
 
 What you can do:
 
-- `press Down`. Keys have their usual names: `Enter`, `Escape`, `Tab`, `Home`, `Page Up`, `F1`, `a`. Join keys that are held together with a plus sign: `press Insert+Tab`, `press Caps Lock+Tab`, `press Ctrl+Alt+F2`.
+- `press Down`. Keys have their usual names: `Enter`, `Escape`, `Tab`, `Home`, `Left`, `F1`, `a`. Join keys that are held together with a plus sign: `press Insert+Tab`, `press Caps Lock+Tab`, `press Ctrl+Alt+F2`.
 - `type "some words"`.
 
 What you can expect:
@@ -37,7 +37,7 @@ What you can expect:
 - `expect interrupted sound`. The same for the startup sound. The next key press comes a tenth of a second into it.
 - `expect unspoken "Settings, 2 of 4"`. The shell means to say this, but a key press comes before it begins. This line goes before `expect interrupted sound`.
 - `expect failure of "Settings, 2 of 4"`. The shell reports that it could not speak this.
-- `expect a sound`. A sound that is not speech, such as the one at startup.
+- `expect a sound`. The sound at startup, right after the restart. It has to be audible and short, but the rig does not check what kind of sound it is.
 - `expect silence for 2 seconds`. Nothing is said for that long.
 - `expect "Settings, 2 of 4" within the key to sound limit`. The limit for this one key press is the one in `rig/limits.py`.
 - `expect key to sound within the limit`. This is the last step of a test with at least 20 key presses. It judges the delays of all of them together, against the limit in `rig/limits.py`.
@@ -46,7 +46,7 @@ Add a time limit with `within 300 milliseconds` or `within 2 seconds`. It counts
 
 If a test changes how fast Headland speaks, say so on the next line: `speech is now 220 words a minute`. The sound is compared with speech of that speed.
 
-You never have to say what should not happen. Anything else the shell says, speech that is cut off or could not be spoken, a key it does not receive and a sound that nothing explains all fail the test.
+You never have to say what should not happen. Anything else the shell says, speech that is cut off or could not be spoken, a pressed key it does not receive and a sound that nothing explains all fail the test.
 
 ## Running the tests
 
@@ -98,7 +98,7 @@ The rig asks the laptop for the time all through a test and trusts the fastest a
 
 - `python3 -m unittest discover -s selftest` checks the parts that need no laptop.
 - `./run --prove` puts a small stand-in for the shell on the laptop, lets it make one mistake after another, and checks that the rig gives the right reason for each. If the real shell is installed, it steps aside and is put back.
-- `./run --remove-stand-in` cleans up if a run was broken off. Runs normally do that themselves. After Ctrl+C, wait half a minute: the KVM's computer notices at the end of the test it is in.
+- `./run --remove-stand-in` cleans up if a run was broken off, and starts the real shell. Runs normally do that themselves. After Ctrl+C, wait two minutes: the KVM's computer notices at the end of the test it is in.
 
 ## What it does not prove
 

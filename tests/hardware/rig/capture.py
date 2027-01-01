@@ -104,7 +104,7 @@ class Recording:
 
     def gap(self, since=0):
         """The longest stretch the recorder missed after the moment `since`, in seconds."""
-        starts = [start for second, start in self.anchors if start + second >= since]
+        starts = [start for second, start in self.anchors if start + second + 1 > since]
         return max((b - a for a, b in zip(starts, starts[1:])), default=0)
 
     def save(self, path):

@@ -9,6 +9,7 @@ import statistics
 import sys
 import tempfile
 import time
+import traceback
 import wave
 from pathlib import Path
 
@@ -136,7 +137,7 @@ def main():
     ok = False
     code = 2
     try:
-        tests = read_tests(options.tests or sorted((HERE / "tests").glob("*.test")))
+        tests = [] if options.remove_stand_in else read_tests(options.tests or sorted((HERE / "tests").glob("*.test")))
         lock = take_lock(Path(settings["HEADLAND_RIG_LOCK"]).expanduser())
         real = settings["HEADLAND_SERVICE"]
         if options.prove or options.remove_stand_in:
@@ -144,7 +145,8 @@ def main():
         target = Target(settings, sockets)
         if options.remove_stand_in:
             standin.remove(target)
-            print("The stand-in is gone from the laptop.")
+            target.root(f"if systemctl is-enabled -q {real}; then systemctl start {real}; fi")
+            print("The stand-in is gone from the laptop, and the real shell runs if it is installed.")
             return 0
         if options.prove:
             installed = True
@@ -177,16 +179,22 @@ def main():
         report.finish()
     finally:
         # Whatever happened, the real shell runs again at the end, and at its beginning.
+        for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, lambda *_: None)  # a second Ctrl+C must not break this off
+        for last_try in (False, True):
+            try:
+                if installed:
+                    standin.remove(target)
+                elif runner:
+                    target.restart_shell()
+                break
+            except RigError as error:
+                target.disconnect()  # the next try connects anew
+                if last_try:
+                    print(f"RIG PROBLEM: the laptop is not as it was. Use --remove-stand-in. {error}")
+                    code = 2
         if keyboard:
             keyboard.close()
-        try:
-            if installed:
-                standin.remove(target)
-            elif runner:
-                target.restart_shell()
-        except RigError as error:
-            print(f"RIG PROBLEM: the laptop is not as it was. {'Use --remove-stand-in. ' if installed else ''}{error}")
-            code = 2
         if target:
             target.disconnect()
         shutil.rmtree(sockets, ignore_errors=True)
@@ -195,4 +203,8 @@ def main():
     return code
 
 
-sys.exit(main())
+try:
+    sys.exit(main())
+except Exception:  # a fault of the rig, and never a failed test
+    traceback.print_exc()
+    sys.exit(2)

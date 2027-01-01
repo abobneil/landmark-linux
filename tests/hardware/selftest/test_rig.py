@@ -1,4 +1,5 @@
 """Checks of the rig itself that need no laptop: python3 -m unittest discover -s selftest"""
+import array
 import math
 import random
 import sys
@@ -36,6 +37,10 @@ def babble(words, take=1, seconds=1.5):
     return out
 
 
+def pcm(samples):
+    return array.array("h", [int(s) for s in samples]).tobytes()
+
+
 def recorded(samples, before=0.3, after=0.3):
     """What the rig would hear, with a little silence on both sides."""
     return [0.0] * int(before * sound.RATE) + sound.resample(samples, RATE) + [0.0] * int(after * sound.RATE)
@@ -47,7 +52,7 @@ class Sound(unittest.TestCase):
         cls.reference, cls.words = babble(1), babble(1, take=2)
 
     def hear(self, samples, **options):
-        return sound.compare(recorded(samples), self.reference, RATE, 1600, 4000, **options)
+        return sound.compare(recorded(samples), pcm(self.reference), RATE, 1600, 4000, **options)
 
     def test_the_same_words_pass(self):
         for take in (1, 2, 3):
@@ -131,8 +136,8 @@ class Words(unittest.TestCase):
 
     def interrupt(self, **times):
         group = runner.Group(script.Step(1, "press", "Down"), [script.Step(2, "expect", "A", interrupted=True)])
-        group.utterances = [runner.Utterance(1, "A", times)]
-        return " / ".join(text for _, text in runner.word_problems(group, until=3.0))
+        group.utterances, group.until = [runner.Utterance(1, "A", times)], 3.0
+        return " / ".join(text for _, text in runner.word_problems(group))
 
     def test_only_the_key_may_interrupt(self):
         self.assertEqual(self.interrupt(queued=1, started=1.1, cancelled=3.01), "")
@@ -142,7 +147,9 @@ class Words(unittest.TestCase):
 
     def test_unspoken_words_are_dropped_before_they_begin(self):
         group = runner.Group(script.Step(1, "restart shell"), [script.Step(2, "expect", "A", unspoken=True)])
+        group.until = 2.0
         for times, right in (({"queued": 1, "cancelled": 2}, True), ({"queued": 1}, False),
+                             ({"queued": 1, "cancelled": 1.5}, False),
                              ({"queued": 1, "started": 1.5, "cancelled": 2}, False)):
             group.utterances = [runner.Utterance(1, "A", times)]
             self.assertEqual(not runner.word_problems(group), right)
@@ -179,7 +186,7 @@ class Startup(unittest.TestCase):
 
     def test_untraced_words_are_no_startup_sound(self):
         self.assertIn("nothing in the trace explains", self.judge(extra=1.0))
-        self.assertIn("nothing in the trace explains", self.judge(length=1.5))
+        self.assertIn("nothing in the trace explains", self.judge(length=0.65))
 
 
 class KeyToSound(unittest.TestCase):
@@ -244,9 +251,12 @@ class Scripts(unittest.TestCase):
             with self.assertRaisesRegex(script.ScriptError, "line 3"):
                 script.parse(f"Test: x\nrestart Headland\n{line}")
 
-    def test_an_interruption_needs_a_key_press(self):
-        with self.assertRaisesRegex(script.ScriptError, "line 4"):
-            script.parse('Test: x\nrestart Headland\nexpect interrupted "A"\nexpect "B"')
+    def test_lines_that_would_not_be_checked_are_refused(self):
+        for lines in ('expect interrupted "A"\nexpect "B"', 'expect "A"\nrestart Headland', 'expect unspoken "A"\npress Down',
+                      'expect "A"\nexpect a sound', 'expect silence for 1 second\nexpect "A"',
+                      'expect "A"\nexpect "B" within the key to sound limit', 'expect "A"\nexpect interrupted "B"'):
+            with self.assertRaisesRegex(script.ScriptError, "line 4"):
+                script.parse("Test: x\nrestart Headland\n" + lines)
 
     def test_limits(self):
         steps = script.parse('Test: x\nrestart Headland\nexpect "A" within 250 milliseconds\n'
