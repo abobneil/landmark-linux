@@ -30,3 +30,9 @@ In orientation and mobility training, a landmark is a fixed point you can always
 ## Status
 
 Landmark Linux is at the planning stage. There is nothing to download yet.
+
+## License
+
+Landmark Linux is free software, licensed under the GNU General Public License, version 3 or (at your option) any later version. The full text is in [LICENSE](LICENSE).
+
+Software that Landmark Linux bundles from other projects keeps its own license.
