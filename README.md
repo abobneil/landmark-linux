@@ -31,6 +31,10 @@ In orientation and mobility training, a landmark is a fixed point you can always
 
 Landmark Linux is at the planning stage. There is nothing to download yet.
 
+## Contributing
+
+You do not need to be a programmer to help. The project most needs to hear from people who are blind or have low vision, and from the people who help them. See the [contributing guide](CONTRIBUTING.md).
+
 ## License
 
 Landmark Linux is free software, licensed under the GNU General Public License, version 3 or (at your option) any later version. The full text is in [LICENSE](LICENSE).
