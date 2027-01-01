@@ -47,6 +47,8 @@ This section will grow once there is code to build and test.
 
 ## How we treat each other
 
+Everyone taking part is expected to follow the [code of conduct](CODE_OF_CONDUCT.md). In short:
+
 - Be respectful and patient. People here have very different levels of sight, technical knowledge and experience.
 - Do not assume what a blind or low-vision person can or cannot do. Ask.
 - Disagree with ideas, not with people.
