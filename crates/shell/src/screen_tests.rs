@@ -339,6 +339,58 @@ fn off_is_not_said_if_the_memory_changes_while_the_power_goes() {
 }
 
 #[test]
+fn off_is_not_said_if_anything_changes_at_any_moment_before() {
+    let changes: [fn(&mut Computer); 2] = [
+        |computer| (computer.memory, computer.readable) = (computer.memory + 1, true),
+        |computer| computer.panel_is_on = true,
+    ];
+    // Runs the change at this call to the display, and tells how many there were.
+    let run = |change: fn(&mut Computer), moment: u32| {
+        let mut steps = Steps::new();
+        steps.ask(true);
+        steps.after(0);
+        steps.ask(false);
+        let (fake, calls) = (steps.fake.clone(), Rc::new(Cell::new(0)));
+        let count = calls.clone();
+        let hook = move || {
+            if count.replace(count.get() + 1) == moment {
+                change(&mut fake.get());
+            }
+        };
+        *steps.fake.hook.borrow_mut() = Some(Box::new(hook));
+        let was_said = steps.after(0) == [(2, true)];
+        assert!(!was_said || steps.is_dark(), "call {moment}");
+        let calls = calls.get();
+        if !was_said {
+            let answers: Vec<_> = (0..3).flat_map(|_| steps.after(500)).collect();
+            assert_eq!(answers, [(2, true)], "call {moment}");
+            assert!(steps.is_dark());
+        }
+        calls
+    };
+    let calls = run(|_| (), 0);
+    for moment in 0..calls {
+        run(changes[0], moment);
+        // The very last call is no longer about the power.
+        if moment + 1 < calls {
+            run(changes[1], moment);
+        }
+    }
+}
+
+#[test]
+fn another_console_keeps_its_light_before_the_shell_knows_of_it() {
+    let mut steps = Steps::new();
+    steps.ask(true);
+    steps.after(0);
+    steps.fake.get().front = OTHER;
+    steps.ask(false);
+    assert_eq!(steps.after(0), []);
+    assert_eq!(steps.fake.get().holders, 0);
+    assert!(steps.fake.get().panel_is_on);
+}
+
+#[test]
 fn on_is_said_only_once_the_picture_can_be_seen() {
     let mut steps = Steps::new();
     steps.ask(false);

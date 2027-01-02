@@ -185,10 +185,9 @@ impl<D: Display> Worker<D> {
     fn act(&mut self, now: Instant) {
         self.let_caption_go(now);
         if !self.request.in_front || !self.display.is_in_front() {
-            // The other consoles are always shown. When the person comes back
-            // the kernel clears the screen.
+            // The other consoles are always shown. The way back is a new
+            // request, and for that everything is drawn again.
             self.light_again();
-            (self.drawn, self.black) = (None, None);
             return;
         }
         let result = if self.request.on {
