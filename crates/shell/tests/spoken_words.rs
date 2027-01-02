@@ -22,6 +22,7 @@ fn code(key: &str) -> u16 {
         "s" => 31,
         "h" => 35,
         "x" => 45,
+        "v" => 47,
         "n" => 49,
         "alt" => 56,
         "capslock" => 58,
@@ -301,4 +302,54 @@ fn a_failure_brings_the_person_back_to_the_same_place() {
     ] {
         assert_eq!(after_failure(damaged), (expected.into(), 175), "{damaged}");
     }
+}
+
+#[test]
+fn screen_off_and_on() {
+    let mut person = Person::at_the_launcher();
+    let turn = |person: &mut Person, on| {
+        let reaction = person.react("insert+control+escape");
+        // Nothing is said until it is true.
+        assert_eq!(
+            (reaction.say, reaction.effect),
+            (None, Some(Effect::Screen(on)))
+        );
+    };
+    turn(&mut person, false);
+    person.press("insert+tab", "Launcher, list. Notes, 1 of 4.");
+    assert_eq!(person.session.screen_turned(false, true), "Screen off");
+    person.press("insert+x", "Screen off");
+    person.press("insert+tab", "Launcher, list. Notes, 1 of 4. Screen off.");
+
+    turn(&mut person, true);
+    assert_eq!(
+        person.session.screen_turned(true, false),
+        "The screen could not be turned on."
+    );
+    person.press("insert+tab", "Launcher, list. Notes, 1 of 4. Screen off.");
+    turn(&mut person, true);
+    assert_eq!(person.session.screen_turned(true, true), "Screen on");
+
+    // Twice before the first is done means back to how it was.
+    turn(&mut person, false);
+    turn(&mut person, true);
+    assert_eq!(person.session.screen_turned(false, true), "Screen off");
+    assert_eq!(person.session.screen_turned(true, true), "Screen on");
+
+    turn(&mut person, false);
+    assert_eq!(
+        person.session.screen_turned(false, false),
+        "The screen could not be turned off."
+    );
+    person.press("insert+tab", "Launcher, list. Notes, 1 of 4.");
+}
+
+#[test]
+fn captions() {
+    let mut person = Person::at_the_launcher();
+    assert!(!person.session.captions());
+    person.press("insert+alt+v", "Captions on");
+    assert!(person.session.captions());
+    person.press("capslock+alt+v", "Captions off");
+    assert!(!person.session.captions());
 }

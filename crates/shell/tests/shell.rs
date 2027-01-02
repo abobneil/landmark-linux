@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use headland_shell::captions::Caption;
 use headland_shell::launcher::Launcher;
 use headland_shell::picture::Picture;
 use headland_shell::saved::Saved;
@@ -22,6 +23,7 @@ const ENTER: u16 = 28;
 const CONTROL: u16 = 29;
 const ALT: u16 = 56;
 const X: u16 = 45;
+const V: u16 = 47;
 const H: u16 = 35;
 const F1: u16 = 59;
 const F2: u16 = 60;
@@ -35,6 +37,10 @@ struct Consoles {
     shown: Vec<u8>,
     /// How many utterances were queued when the console was asked for.
     queued_before: usize,
+    /// What the screen was told.
+    captions: Vec<Option<String>>,
+    turned: Vec<bool>,
+    in_front: Vec<bool>,
 }
 
 struct FakeMachine {
@@ -43,7 +49,18 @@ struct FakeMachine {
 }
 
 impl Machine for FakeMachine {
-    fn show(&mut self, _picture: Picture) {}
+    fn show(&mut self, _picture: Picture, caption: Option<Caption>) {
+        let words = caption.map(|caption| caption.lines(usize::MAX).concat());
+        self.consoles.lock().unwrap().captions.push(words);
+    }
+
+    fn turn_screen(&mut self, on: bool) {
+        self.consoles.lock().unwrap().turned.push(on);
+    }
+
+    fn in_front(&mut self, yes: bool) {
+        self.consoles.lock().unwrap().in_front.push(yes);
+    }
 
     fn show_console(&mut self, number: u8) -> Result<(), String> {
         let mut consoles = self.consoles.lock().unwrap();
@@ -368,6 +385,87 @@ fn after_shell(folder: &TempFolder, status: &str, systemctl: &str) -> bool {
         .status()
         .unwrap();
     std::fs::read_to_string(called).is_ok_and(|call| call.contains("start poweroff.target"))
+}
+
+/// Presses them together and lets them go.
+fn press_all(rig: &mut Rig, codes: &[u16]) {
+    for down in [true, false] {
+        for code in codes {
+            rig.take(Event::Key { code: *code, down });
+        }
+    }
+}
+
+#[test]
+fn turning_the_screen_off_answers_at_once_and_says_so_when_it_is_true() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    let before = rig.sound.heard_samples().len();
+    press_all(&mut rig, &[INSERT, CONTROL, ESCAPE]);
+    assert_eq!(rig.consoles.lock().unwrap().turned, [false]);
+    rig.until("sound", |rig| rig.sound.heard_samples().len() > before);
+    assert_eq!(rig.texts("queued"), [GREETING]);
+
+    // The answer does not cut off what the person does meanwhile.
+    rig.press(DOWN);
+    let off = Event::ScreenTurned {
+        on: false,
+        worked: true,
+    };
+    rig.take(off);
+    rig.hears("Screen off");
+    assert_eq!(
+        rig.texts("finished"),
+        [GREETING, "Settings, 2 of 4", "Screen off"]
+    );
+}
+
+#[test]
+fn a_failure_keeps_the_screen_as_it_was() {
+    let folder = TempFolder::new();
+    let screen = |usual| Saved::new(Some(&folder)).screen(usual);
+    assert!(!screen(false));
+    // The usual state does not count again until the shell has ended as planned.
+    assert!(!screen(true));
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.take(Event::ScreenTurned {
+        on: true,
+        worked: true,
+    });
+    assert!(screen(false));
+    rig.take(Event::ScreenTurned {
+        on: false,
+        worked: false,
+    });
+    assert!(screen(false));
+    assert!(!after_shell(&folder, "0", "true"));
+    assert!(!screen(false));
+}
+
+#[test]
+fn captions_go_with_the_words_while_they_are_on() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    press_all(&mut rig, &[INSERT, ALT, V]);
+    rig.press(DOWN);
+    press_all(&mut rig, &[INSERT, ALT, V]);
+    rig.press(DOWN);
+    let on = |words: &str| Some(words.to_string());
+    assert_eq!(
+        rig.consoles.lock().unwrap().captions,
+        [None, on("Captions on"), on("Settings, 2 of 4"), None, None]
+    );
+}
+
+#[test]
+fn the_screen_knows_which_console_is_in_front() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    press_all(&mut rig, &[CONTROL, ALT, F2]);
+    rig.take(Event::Returned);
+    rig.take(Event::Left);
+    assert_eq!(rig.consoles.lock().unwrap().in_front, [false, true, false]);
 }
 
 #[test]

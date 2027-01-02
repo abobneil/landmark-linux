@@ -1,7 +1,7 @@
 //! What the shell remembers from one start to the next.
 //!
-//! The file is in memory, so it is gone once the computer is off. systemd's
-//! after-shell script removes it when the shell ends as planned.
+//! The files are in memory, so they are gone once the computer is off. systemd's
+//! after-shell script removes them when the shell ends as planned.
 
 use std::path::{Path, PathBuf};
 
@@ -59,6 +59,24 @@ impl Saved {
     pub fn keep(&mut self, position: &str, shutting_down: bool) {
         let mark = if shutting_down { SHUTTING_DOWN } else { "" };
         self.write(&format!("{mark}{position}"));
+    }
+
+    /// Whether the screen was on when the shell failed. At any other start it is
+    /// `usual`, and that is then what the next failure comes back to.
+    pub fn screen(&mut self, usual: bool) -> bool {
+        let path = self.path.as_ref().map(|path| path.with_file_name("screen"));
+        let saved = path.and_then(|path| std::fs::read_to_string(path).ok());
+        let on = saved.map_or(usual, |saved| saved != "off");
+        self.keep_screen(on);
+        on
+    }
+
+    pub fn keep_screen(&mut self, on: bool) {
+        let Some(path) = &self.path else { return };
+        let text = if on { "on" } else { "off" };
+        if let Err(error) = std::fs::write(path.with_file_name("screen"), text) {
+            eprintln!("cannot remember the screen: {error}");
+        }
     }
 
     fn write(&mut self, text: &str) {

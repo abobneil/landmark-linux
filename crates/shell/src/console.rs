@@ -1,29 +1,31 @@
-//! The keyboard and the screen of a Linux text console.
+//! The text console that the shell runs on, which gives it the keyboard.
 //!
-//! A text console is the simplest display that can show large, high-contrast
-//! text: no graphics stack, and it works on every computer Linux starts on.
-//! The kernel also joins all keyboards into one stream and gives it only to
-//! the console in front, so the shell never hears keys meant for another.
+//! The kernel joins all keyboards into one stream and gives it only to the
+//! console in front, so the shell never hears keys meant for another. The
+//! console itself stays empty: `screen.rs` draws over it.
 
-use std::ffi::{CStr, c_uint};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsFd, AsRawFd, RawFd};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use headland_shell::picture::{Picture, Row, Style};
+use headland_shell::captions::Caption;
+use headland_shell::picture::Picture;
 use headland_shell::shell::{Event, Machine};
+
+use crate::display::check;
+use crate::screen::Screen;
 
 // From linux/kd.h and linux/vt.h.
 const KDSKBMODE: libc::c_ulong = 0x4B45;
 const K_MEDIUMRAW: libc::c_ulong = 2;
 const VT_ACTIVATE: libc::c_ulong = 0x5606;
-const KDFONTOP: libc::c_ulong = 0x4B72;
-const KD_FONT_OP_SET_DEFAULT: c_uint = 2;
-const KD_FONT_OP_SET_TALL: c_uint = 4;
-const KD_FONT_OP_GET_TALL: c_uint = 5;
+
+/// No cursor, no text, and the kernel does not turn screens off by itself after
+/// a while.
+const EMPTY: &[u8] = b"\x1b[?25l\x1b[9;0]\x1b[H\x1b[2J";
 
 /// The kernel writes the name of the console in front here, such as "tty1".
 const FRONT: &str = "/sys/class/tty/tty0/active";
@@ -31,16 +33,18 @@ const FRONT: &str = "/sys/class/tty/tty0/active";
 /// How long the kernel gets to bring another console to the front.
 const SWITCH_TIME: Duration = Duration::from_secs(1);
 
-/// The console on standard input, and the screen on it.
+/// The console on standard input, and the screen behind it.
 pub struct Console {
     number: u8,
+    in_front: bool,
     screen: Screen,
 }
 
 impl Console {
     /// Takes over the keyboard and the screen. Without a console on standard
-    /// input there is neither.
-    pub fn take_over() -> io::Result<Self> {
+    /// input there is neither. `screen_on` is how the screen starts. The answers
+    /// of the screen go to `events`.
+    pub fn take_over(screen_on: bool, events: Sender<Event>) -> io::Result<Self> {
         let console = io::stdin().as_raw_fd();
         // SAFETY: the calls get a valid file descriptor and structs that live
         // long enough. Whatever they change, systemd puts back (TTYReset=).
@@ -63,9 +67,16 @@ impl Console {
             check(libc::ioctl(console, KDSKBMODE, K_MEDIUMRAW))?;
             number as u8
         };
+        io::stdout().write_all(EMPTY)?;
+        io::stdout().flush()?;
+        // If that cannot be found out, speaking is better than waiting.
+        let in_front = File::open(FRONT)
+            .and_then(|mut front| front_console(&mut front))
+            .map_or(true, |front| front == number);
         Ok(Self {
             number,
-            screen: Screen::start(),
+            in_front,
+            screen: Screen::start(screen_on, in_front, events),
         })
     }
 
@@ -73,17 +84,23 @@ impl Console {
         self.number
     }
 
-    /// If that cannot be found out, speaking is better than waiting.
+    /// Whether it was in front at the start.
     pub fn is_in_front(&self) -> bool {
-        File::open(FRONT)
-            .and_then(|mut front| front_console(&mut front))
-            .map_or(true, |front| front == self.number)
+        self.in_front
     }
 }
 
 impl Machine for Console {
-    fn show(&mut self, picture: Picture) {
-        self.screen.show(picture);
+    fn show(&mut self, picture: Picture, caption: Option<Caption>) {
+        self.screen.show(picture, caption);
+    }
+
+    fn turn_screen(&mut self, on: bool) {
+        self.screen.turn(on);
+    }
+
+    fn in_front(&mut self, yes: bool) {
+        self.screen.in_front(yes);
     }
 
     fn show_console(&mut self, number: u8) -> Result<(), String> {
@@ -102,15 +119,13 @@ impl Machine for Console {
             }
             Ok(())
         };
-        switch().map_err(|error| error.to_string())
-    }
-}
-
-fn check(result: libc::c_int) -> io::Result<()> {
-    if result < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
+        // Nothing may be drawn over the other console, not even the rest of a
+        // picture that is being drawn now.
+        self.screen.hold();
+        switch().map_err(|error| {
+            self.screen.in_front(true);
+            error.to_string()
+        })
     }
 }
 
@@ -217,251 +232,9 @@ impl Decoder {
     }
 }
 
-/// Draws pictures on a thread of its own, so that a slow screen never delays
-/// speech or keys. Only the newest picture matters.
-pub struct Screen {
-    pictures: Sender<Picture>,
-}
-
-impl Screen {
-    pub fn start() -> Self {
-        let (pictures, inbox) = channel();
-        thread::spawn(move || draw(&inbox));
-        Self { pictures }
-    }
-
-    pub fn show(&self, picture: Picture) {
-        let _ = self.pictures.send(picture);
-    }
-}
-
-/// With more rows than this, the letters are too small. It gives letters of 32
-/// by 64 dots on a screen with 768 or 1080 lines, and of 64 by 128 with 2160.
-const MOST_ROWS: usize = 20;
-
-/// Enlarging the letters can fail while the display driver loads.
-const FONT_TRIES: u32 = 20;
-
-fn draw(inbox: &Receiver<Picture>) {
-    let mut picture: Option<Picture> = None;
-    let mut size = (0, 0);
-    // Letters outlive the program that set them, so at the start they can be
-    // anything.
-    let mut letters_are_ours = false;
-    let mut failures = 0;
-    loop {
-        // Waking up twice a second finds a screen that has changed its size:
-        // the display driver may load after the shell has started.
-        let new = match inbox.recv_timeout(Duration::from_millis(500)) {
-            Ok(first) => {
-                picture = Some(inbox.try_iter().last().unwrap_or(first));
-                true
-            }
-            Err(RecvTimeoutError::Timeout) => false,
-            Err(RecvTimeoutError::Disconnected) => return,
-        };
-        let now = screen_size();
-        let resized = now != size;
-        size = now;
-        if resized && (!letters_are_ours || now.1 > MOST_ROWS) {
-            match enlarge_letters() {
-                Ok(()) => {
-                    letters_are_ours = true;
-                    size = screen_size();
-                }
-                Err(error) => {
-                    failures += 1;
-                    if failures == 1 {
-                        eprintln!("cannot enlarge the letters: {error}");
-                    }
-                    if failures < FONT_TRIES {
-                        // No screen has this size, so the next round tries again.
-                        size = (0, 0);
-                    }
-                }
-            }
-        }
-        if let Some(picture) = &picture
-            && (new || resized)
-        {
-            let size = screen_size();
-            let rows = picture.rows(size.0, size.1);
-            let _ = io::stdout().write_all(paint(&rows).as_bytes());
-            let _ = io::stdout().flush();
-        }
-    }
-}
-
-/// Columns and rows.
-fn screen_size() -> (usize, usize) {
-    let mut size = libc::winsize {
-        ws_row: 0,
-        ws_col: 0,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    // SAFETY: `size` is the struct that TIOCGWINSZ fills in.
-    unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) };
-    if size.ws_col == 0 || size.ws_row == 0 {
-        return (80, 24);
-    }
-    (size.ws_col.into(), size.ws_row.into())
-}
-
-/// The kernel's `struct console_font_op`.
-#[repr(C)]
-struct Letters {
-    operation: c_uint,
-    flags: c_uint,
-    width: c_uint,
-    height: c_uint,
-    count: c_uint,
-    data: *mut u8,
-}
-
-/// The largest letters that the kernel knows have 64 by 128 dots, and there
-/// are at most 512 of them.
-const MOST_WIDTH: usize = 64;
-const MOST_HEIGHT: usize = 128;
-const MOST_LETTERS: usize = 512;
-
-/// Asks the kernel for its own largest letters, 16 by 32 dots, and enlarges
-/// them until few enough rows fit on the screen. Without those it takes the
-/// letters in use.
-fn enlarge_letters() -> io::Result<()> {
-    const LARGEST: &CStr = c"TER16x32";
-    let letters = |operation, width: usize, height: usize, count, data| {
-        let mut letters = Letters {
-            operation,
-            flags: 0,
-            width: width as c_uint,
-            height: height as c_uint,
-            count,
-            data,
-        };
-        // SAFETY: `data` is the name of a font, or has room for `count`
-        // letters of this size, which is what the operation goes by.
-        check(unsafe { libc::ioctl(libc::STDOUT_FILENO, KDFONTOP, &mut letters) })?;
-        io::Result::Ok(letters)
-    };
-    let name = LARGEST.as_ptr() as *mut u8;
-    let _ = letters(KD_FONT_OP_SET_DEFAULT, 0, 0, 0, name);
-    let times = screen_size().1.div_ceil(MOST_ROWS);
-
-    let mut dots = vec![0; MOST_LETTERS * MOST_WIDTH / 8 * MOST_HEIGHT];
-    let now = letters(
-        KD_FONT_OP_GET_TALL,
-        MOST_WIDTH,
-        MOST_HEIGHT,
-        MOST_LETTERS as c_uint,
-        dots.as_mut_ptr(),
-    )?;
-    let (width, height) = (now.width as usize, now.height as usize);
-    let times = times.min(MOST_WIDTH / width).min(MOST_HEIGHT / height);
-    let mut large = enlarge(&dots, width, height, now.count as usize, times);
-    letters(
-        KD_FONT_OP_SET_TALL,
-        width * times,
-        height * times,
-        now.count,
-        large.as_mut_ptr(),
-    )?;
-    Ok(())
-}
-
-/// Takes letters as the kernel gives them and returns them as it wants them.
-///
-/// A row of dots is a number of whole bytes, and the top bit is on the left.
-/// The kernel gives every letter as much room as was asked for, `MOST_HEIGHT`
-/// rows, however few of them it uses. It wants them back without gaps.
-fn enlarge(dots: &[u8], width: usize, height: usize, count: usize, times: usize) -> Vec<u8> {
-    let (from, to) = (width.div_ceil(8), (width * times).div_ceil(8));
-    let mut large = vec![0; to * height * times * count];
-    let old_letters = dots.chunks(from * MOST_HEIGHT);
-    for (old, new) in old_letters.zip(large.chunks_mut(to * height * times)) {
-        for (y, row) in new.chunks_mut(to).enumerate() {
-            let old_row = &old[y / times * from..];
-            for x in 0..width * times {
-                let old_x = x / times;
-                if old_row[old_x / 8] & (0x80 >> (old_x % 8)) != 0 {
-                    row[x / 8] |= 0x80 >> (x % 8);
-                }
-            }
-        }
-    }
-    large
-}
-
-/// Turns rows into console text.
-fn paint(rows: &[Row]) -> String {
-    // No cursor, no blanking after a while, and pure black, white and yellow:
-    // the console's own colors are dim.
-    let mut out = String::from(
-        "\x1b[?25l\x1b[9;0]\x1b]P0000000\x1b]P7ffffff\x1b]P3ffff00\x1b]Pfffffff\x1b]Pbffff00\x1b[H",
-    );
-    for (index, row) in rows.iter().enumerate() {
-        if index > 0 {
-            out += "\r\n";
-        }
-        out += match row.style {
-            Style::Plain => "\x1b[0;37;40m",
-            Style::Current => "\x1b[0;30;43m",
-            Style::Caption => "\x1b[0;33;40m",
-        };
-        // Fills the row with its color first. Afterwards would be too late: when
-        // the text fills the row, the cursor stays on its last letter.
-        out += "\x1b[K";
-        out += &row.text;
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn clears_a_row_before_writing_it() {
-        let text = "a full row".to_string();
-        let row = Row {
-            text,
-            style: Style::Caption,
-        };
-        assert!(paint(&[row]).ends_with("\x1b[0;33;40m\x1b[Ka full row"));
-    }
-
-    /// Three letters, ten dots wide and two high, in the rooms of 128 rows in
-    /// which the kernel gives them.
-    #[test]
-    fn enlarges_every_letter() {
-        let old = [
-            [0b1000_0001, 0b0100_0000, 0b0000_0010, 0b1000_0000],
-            [0b0000_0000, 0b0000_0000, 0b1111_1111, 0b1100_0000],
-            [0b0100_0000, 0b0100_0000, 0b0000_0001, 0b0000_0000],
-        ];
-        // Each row twice, and each dot twice as wide.
-        let new = [
-            [
-                [0b1100_0000, 0b0000_0011, 0b0011_0000],
-                [0, 0b0000_1100, 0b1100_0000],
-            ],
-            [[0, 0, 0], [0b1111_1111, 0b1111_1111, 0b1111_0000]],
-            [[0b0011_0000, 0, 0b0011_0000], [0, 0b0000_0011, 0]],
-        ];
-        let mut dots = vec![0; MOST_LETTERS * MOST_WIDTH / 8 * MOST_HEIGHT];
-        for (room, letter) in dots.chunks_mut(2 * 128).zip(old) {
-            room[..4].copy_from_slice(&letter);
-        }
-        let large = enlarge(&dots, 10, 2, 3, 2);
-        assert_eq!(large.len(), 3 * 4 * 3);
-        for (index, (letter, [top, bottom])) in large.chunks(4 * 3).zip(new).enumerate() {
-            assert_eq!(
-                letter,
-                [top, top, bottom, bottom].concat(),
-                "letter {index}"
-            );
-        }
-    }
 
     #[test]
     fn decodes_short_and_long_key_codes() {

@@ -1,11 +1,15 @@
 //! The shell on a real machine: keyboard, voice, screen and systemd.
 //!
-//! Settings, all from the environment:
+//! From the environment:
 //! - `HEADLAND_AUDIO_DEVICE`: the ALSA device. "default" if not set.
 //! - `HEADLAND_SPEECH_TRACE`: a file to record every utterance and key in.
+//! - `HEADLAND_CAPTIONS`: "always" starts with captions on, for development.
 //! - `RUNTIME_DIRECTORY`: from systemd. Remembers the place after a failure.
+//! - `STATE_DIRECTORY`: from systemd. Has the settings of the person.
 
 mod console;
+mod display;
+mod screen;
 
 use std::env;
 use std::path::Path;
@@ -14,10 +18,12 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use headland_shell::captions::Caption;
 use headland_shell::launcher::Launcher;
 use headland_shell::picture::Picture;
 use headland_shell::saved::Saved;
 use headland_shell::session::Session;
+use headland_shell::settings::Settings;
 use headland_shell::shell::{Event, Machine, Shell};
 use headland_shell::systemd;
 use headland_speech::alsa::AlsaSound;
@@ -63,18 +69,24 @@ fn main() {
         shell.speaker().wait(Duration::from_secs(15));
         exit(i32::from(!shell.was_heard()));
     }
-    let console = Console::take_over().expect("no text console on standard input");
+    let folder = env::var_os("STATE_DIRECTORY");
+    let settings = Settings::load(folder.as_deref().map(Path::new));
+    let folder = env::var_os("RUNTIME_DIRECTORY");
+    let mut saved = Saved::new(folder.as_deref().map(Path::new));
+    let screen_on = saved.screen(settings.screen_at_startup);
+    let console = Console::take_over(screen_on, events.clone());
+    let console = console.expect("no text console on standard input");
     let number = console.number();
     let in_front = console.is_in_front();
-    let session = Session::new(Box::new(Launcher), number);
+    let mut session = Session::new(Box::new(Launcher), number);
+    session.screen_starts(screen_on);
+    session.set_captions(env::var_os("HEADLAND_CAPTIONS").is_some_and(|when| when == "always"));
     thread::spawn(move || {
         let error = console::read_input(number, in_front, &events).unwrap_err();
         // Without keys the shell is of no use. A new start may find them again.
         eprintln!("lost the keyboard: {error}");
         exit(1);
     });
-    let folder = env::var_os("RUNTIME_DIRECTORY");
-    let saved = Saved::new(folder.as_deref().map(Path::new));
     let mut shell = Shell::start(session, speaker, console, saved, in_front);
 
     let started = Instant::now();
@@ -104,7 +116,11 @@ fn main() {
 struct NoConsole;
 
 impl Machine for NoConsole {
-    fn show(&mut self, _: Picture) {}
+    fn show(&mut self, _: Picture, _: Option<Caption>) {}
+
+    fn turn_screen(&mut self, _: bool) {}
+
+    fn in_front(&mut self, _: bool) {}
 
     fn show_console(&mut self, _: u8) -> Result<(), String> {
         Err("there is none".into())

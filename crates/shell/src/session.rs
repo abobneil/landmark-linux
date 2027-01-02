@@ -18,6 +18,10 @@ pub struct Session {
     last_words: String,
     /// The text console the shell itself is on.
     own_console: u8,
+    screen_on: bool,
+    /// What the person last asked for. It takes a moment until it is so.
+    screen_wanted: bool,
+    captions: bool,
 }
 
 struct Open {
@@ -38,6 +42,8 @@ pub enum Effect {
     /// Show another text console. Nothing is said yet, because it may fail:
     /// `went_to_console` and `stayed` have the words for both.
     Console(u8),
+    /// Turn the screen on or off. `screen_turned` has the words once it is done.
+    Screen(bool),
 }
 
 impl Session {
@@ -50,7 +56,27 @@ impl Session {
             rate: DEFAULT_RATE,
             last_words: String::new(),
             own_console,
+            screen_on: true,
+            screen_wanted: true,
+            captions: false,
         }
+    }
+
+    pub fn screen_starts(&mut self, on: bool) {
+        (self.screen_on, self.screen_wanted) = (on, on);
+    }
+
+    pub fn is_screen_on(&self) -> bool {
+        self.screen_on
+    }
+
+    /// Whether the words being spoken are shown to a sighted person.
+    pub fn captions(&self) -> bool {
+        self.captions
+    }
+
+    pub fn set_captions(&mut self, on: bool) {
+        self.captions = on;
     }
 
     pub fn rate(&self) -> u32 {
@@ -118,6 +144,21 @@ impl Session {
         ))
     }
 
+    /// The screen was to be turned on or off, and that did or did not work.
+    pub fn screen_turned(&mut self, on: bool, worked: bool) -> String {
+        let which = if on { "on" } else { "off" };
+        if worked {
+            self.screen_on = on;
+        } else {
+            (self.screen_on, self.screen_wanted) = (!on, !on);
+        }
+        self.remember(if worked {
+            format!("Screen {which}")
+        } else {
+            format!("The screen could not be turned {which}.")
+        })
+    }
+
     pub fn press(&mut self, press: &Press) -> Reaction {
         let Some((_, action)) = commands::find(press, self.scope()) else {
             return Reaction::default();
@@ -139,7 +180,10 @@ impl Session {
 
     pub fn where_am_i(&mut self) -> String {
         let parent = self.open.iter().rev().nth(1).map(|open| open.app.place());
-        let words = spoken::where_am_i(&self.place(), self.cursor(), parent.as_ref());
+        let mut words = spoken::where_am_i(&self.place(), self.cursor(), parent.as_ref());
+        if !self.screen_on {
+            words = spoken::sentences(&[&words, "Screen off"]);
+        }
         self.remember(words)
     }
 
@@ -166,6 +210,17 @@ impl Session {
             Action::Repeat => self.last_words.clone(),
             Action::Faster => self.change_rate(true),
             Action::Slower => self.change_rate(false),
+            Action::Screen => {
+                self.screen_wanted = !self.screen_wanted;
+                return Reaction {
+                    say: None,
+                    effect: Some(Effect::Screen(self.screen_wanted)),
+                };
+            }
+            Action::Captions => {
+                self.captions = !self.captions;
+                format!("Captions {}", if self.captions { "on" } else { "off" })
+            }
             Action::Console(number) => return self.go_to_console(number),
             // Every key press stops speech, and these do nothing more.
             Action::Stop | Action::CommandKey => return Reaction::default(),

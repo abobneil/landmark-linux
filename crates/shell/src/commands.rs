@@ -25,6 +25,8 @@ pub enum Action {
     Repeat,
     Faster,
     Slower,
+    Screen,
+    Captions,
     Console(u8),
 }
 
@@ -86,9 +88,10 @@ pub enum Hold {
     Nothing,
     Command,
     CommandControl,
+    CommandAlt,
 }
 
-use Hold::{Command as Cmd, CommandControl as CmdCtrl, Nothing as Plain};
+use Hold::{Command as Cmd, CommandAlt as CmdAlt, CommandControl as CmdCtrl, Nothing as Plain};
 use Keys::One;
 
 const fn command(
@@ -237,6 +240,20 @@ pub static COMMANDS: &[Command] = &[
         EVERYWHERE,
     ),
     command(
+        Action::Screen,
+        &[One(CmdCtrl, Key::Escape)],
+        "Screen off or on",
+        "",
+        EVERYWHERE,
+    ),
+    command(
+        Action::Captions,
+        &[One(CmdAlt, Key::Character('v'))],
+        "Captions on or off",
+        "",
+        EVERYWHERE,
+    ),
+    command(
         Action::Console(2),
         &[Keys::Console],
         "Text console",
@@ -282,6 +299,7 @@ impl Keys {
                     Plain => "",
                     Cmd => "Command ",
                     CmdCtrl => "Command Control ",
+                    CmdAlt => "Command Alt ",
                 };
                 format!("{held}{}", key.spoken())
             }
@@ -294,7 +312,7 @@ impl Keys {
 impl Hold {
     /// Whether the command key, Control and Alt are down.
     fn held(self) -> (bool, bool, bool) {
-        (self != Plain, self == CmdCtrl, false)
+        (self != Plain, self == CmdCtrl, self == CmdAlt)
     }
 }
 
