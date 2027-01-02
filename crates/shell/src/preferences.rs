@@ -243,13 +243,15 @@ impl Preferences {
         sentences(&[&value, "Enter to keep", "Escape to cancel"])
     }
 
-    /// Forgets the chosen device, because it kept the shell from working.
-    pub fn drop_device(&mut self) {
-        let dropped = self.now.sound_device.take();
-        self.heard.take_if(|heard| dropped.as_ref() == Some(heard));
-        self.playing.clone_from(&self.usual_device);
-        self.is_dropped = true;
-        self.worked.sound_device = None;
+    /// Does without this device, because it kept the shell from working.
+    pub fn drop_device(&mut self, name: &str) {
+        self.heard.take_if(|heard| heard == name);
+        if !self.is_usual(name) && self.device() == name {
+            self.now.sound_device = None;
+            self.playing.clone_from(&self.usual_device);
+            self.is_dropped = true;
+            self.worked.sound_device = None;
+        }
     }
 
     /// The next value up or down. Numbers end, the others go round.

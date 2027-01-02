@@ -72,8 +72,8 @@ fn main() {
             thread::spawn(move || events.send(Event::DevicesFound(SoundDevice::all())));
         }
     });
-    if !preferences.is_usual(preferences.device()) && saved.did_hang(preferences.device()) {
-        preferences.drop_device();
+    if let Some(device) = saved.hung_device() {
+        preferences.drop_device(&device);
     }
     let volume = preferences.now().volume;
     let sound_of = move |failure| match failure {
@@ -147,8 +147,8 @@ fn main() {
 
     let started = Instant::now();
     loop {
-        // The computer shuts down as soon as the last words were heard.
-        let at_most = if shell.is_ending() { 1 } else { 500 };
+        // The computer shuts down right after the last words.
+        let at_most = if shell.is_ending() { 20 } else { 500 };
         match inbox.recv_timeout(Duration::from_millis(at_most)) {
             Ok(event) => shell.take(event),
             Err(RecvTimeoutError::Timeout) => {}

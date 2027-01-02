@@ -148,15 +148,13 @@ impl Saved {
         }
     }
 
-    /// Whether the last run ended while it waited for this device. If so, the
-    /// caller has to use another one.
-    pub fn did_hang(&mut self, device: &str) -> bool {
-        let note = self.device_note().and_then(|path| {
-            let note = read(&path);
-            let _ = std::fs::remove_file(path);
-            note
-        });
-        note.as_deref() == Some(device)
+    /// The device that the last run waited for when it ended. The caller has to
+    /// use another one.
+    pub fn hung_device(&mut self) -> Option<String> {
+        let path = self.device_note()?;
+        let note = read(&path);
+        let _ = std::fs::remove_file(path);
+        note
     }
 
     fn device_note(&self) -> Option<PathBuf> {
@@ -293,7 +291,7 @@ mod tests {
         let path = folder.to_path_buf();
         std::thread::spawn(move || {
             let mut saved = Saved::new(Some(&path));
-            saved.did_hang("plughw:0,0");
+            saved.hung_device();
             saved.begin_device("plughw:0,0");
             assert_eq!(saved.begin_voice(), None);
             saved.screen(true);

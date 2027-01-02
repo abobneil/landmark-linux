@@ -168,12 +168,17 @@ impl Settings {
             "pitch" => put(&mut self.pitch, PITCH.read(value)),
             "punctuation" => put(&mut self.punctuation, find(&Punctuation::ALL, value)),
             "typing_echo" => put(&mut self.typing_echo, find(&TypingEcho::ALL, value)),
-            "sound_device" => {
+            "sound_device" | "heard_device" => {
                 if AlsaSound::check_name(value).is_ok() {
-                    self.sound_device = Some(value.into());
+                    let is_chosen = name == "sound_device";
+                    let device = if is_chosen {
+                        &mut self.sound_device
+                    } else {
+                        &mut self.heard_device
+                    };
+                    *device = Some(value.into());
                 }
             }
-            "heard_device" => self.heard_device = Some(value.into()),
             "screen_at_startup" => put(&mut self.screen_at_startup, find(&SWITCH, value)),
             _ if name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') && !name.is_empty() => {
                 self.unknown.push(line.into());
@@ -386,6 +391,7 @@ mod tests {
             "sound_device=",
             "sound_device=null",
             "sound_device=hw:0,0",
+            "heard_device=null",
             "screen_at_startup=no",
             "screen_at_startup",
             "=5",

@@ -10,7 +10,7 @@ use headland_speech::{Health, Progress, Returned, Speaker};
 
 use crate::captions::Caption;
 use crate::keys::Keyboard;
-use crate::light::Request;
+use crate::light::{OFF, Request};
 use crate::messages::{
     Messages, NOT_SAVED, OTHER_DEVICE, RESTARTED, SCREEN_NOT_OFF, SCREEN_NOT_ON, SHUT_DOWN_FAILED,
 };
@@ -101,6 +101,9 @@ pub struct Shell<M> {
     /// at another one.
     greeting: Option<fn(&mut Session) -> String>,
     ending: Option<Ending>,
+    /// "Screen off" never waits behind other words, where it could become
+    /// untrue. It is said once they are over, if it is still true then.
+    owes_off: bool,
 }
 
 /// The person wants to shut down. It waits for what they must hear before.
@@ -163,6 +166,7 @@ impl<M: Machine> Shell<M> {
             said_on: String::new(),
             greeting: Some(greeting),
             ending: None,
+            owes_off: false,
         };
         shell.session.light.start(in_front, Instant::now());
         shell.ask_screen();
@@ -236,6 +240,7 @@ impl<M: Machine> Shell<M> {
             self.say(&words);
         }
         self.follow_preferences();
+        self.say_screen_off();
         self.end(now);
     }
 
@@ -245,7 +250,8 @@ impl<M: Machine> Shell<M> {
         let Some(mut ending) = self.ending.take() else {
             return;
         };
-        let reached = ending.spoken.iter().map(|words| words.reached()).sum();
+        let heard = |words: &Arc<Progress>| words.reached() + usize::from(words.has_begun());
+        let reached = ending.spoken.iter().map(heard).sum();
         if reached != ending.reached {
             ending.reached = reached;
             ending.last_heard = now;
@@ -265,11 +271,11 @@ impl<M: Machine> Shell<M> {
         }
         // Only a message is worth waiting for a sound device.
         let is_silent = self.speaker.is_changing() || self.progress.is_over();
-        let was_told = ending.writer.is_none() && is_silent && self.messages.is_empty();
-        ending.is_over = was_told
+        let nothing_left = is_silent && self.messages.is_empty();
+        let is_broken = self.speaker.health() == Health::Broken;
+        ending.is_over = ending.writer.is_none() && (nothing_left || is_broken)
             || is_quiet(&ending)
-            || now.saturating_duration_since(ending.since) > LAST_WORDS
-            || self.speaker.health() == Health::Broken;
+            || now.saturating_duration_since(ending.since) > LAST_WORDS;
         self.ending = Some(ending);
     }
 
@@ -277,6 +283,7 @@ impl<M: Machine> Shell<M> {
         self.note_what_was_heard();
         self.handle(event);
         self.follow_preferences();
+        self.say_screen_off();
     }
 
     /// A sound device counts only if words were played on that very one.
@@ -466,6 +473,7 @@ impl<M: Machine> Shell<M> {
     }
 
     fn ask_screen(&mut self) {
+        self.owes_off = false;
         let request = self.session.light.request();
         // First, so that it also counts if the shell ends here.
         self.saved.keep_screen(request.on);
@@ -475,14 +483,22 @@ impl<M: Machine> Shell<M> {
     fn tell_of_screen(&mut self, words: Option<&'static str>) {
         let Some(words) = words else { return };
         self.messages.remove(SCREEN_NOT_OFF);
+        self.owes_off = words == OFF;
         if words == SCREEN_NOT_ON {
             // It goes off again.
             self.ask_screen();
         }
         if matches!(words, SCREEN_NOT_ON | SCREEN_NOT_OFF) {
             self.tell(words);
-        } else {
+        } else if !self.owes_off {
             self.say(words);
+        }
+    }
+
+    fn say_screen_off(&mut self) {
+        let can_say = self.speaker.is_silent() && !self.speaker.is_changing();
+        if self.owes_off && can_say && self.session.light.known() == Some(OFF) {
+            self.say(OFF);
         }
     }
 
@@ -533,6 +549,7 @@ impl<M: Machine> Shell<M> {
     /// Speaks first, then draws.
     fn speak(&mut self, words: String) {
         self.session.said(&words);
+        self.owes_off &= !words.contains(OFF);
         self.progress = if self.speaker.is_changing() {
             let before = self.waiting.take().unwrap_or_default();
             self.waiting = Some(spoken::both(&before, &words));

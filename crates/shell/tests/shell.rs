@@ -109,8 +109,8 @@ impl<'a> Rig<'a> {
             let send = send.clone();
             move || _ = send.send(Event::DevicesFound(devices()))
         });
-        if !preferences.is_usual(preferences.device()) && saved.did_hang(preferences.device()) {
-            preferences.drop_device();
+        if let Some(device) = saved.hung_device() {
+            preferences.drop_device(&device);
         }
         let save_events = send.clone();
         let keeper = Keeper::new(Some(folder), move |worked| {
@@ -535,6 +535,8 @@ fn turning_the_screen_off_answers_at_once_and_says_so_when_it_is_true() {
     // The answer does not cut off what the person does meanwhile.
     rig.press(DOWN);
     rig.screen_answers(true);
+    rig.hears("Settings, 2 of 4");
+    rig.after(0);
     rig.hears("Screen off");
     assert_eq!(
         rig.texts("finished"),
@@ -1298,7 +1300,38 @@ fn what_happens_meanwhile_does_not_replace_the_words_for_a_new_device() {
     rig.press(RIGHT);
     rig.screen_answers(true);
     rig.change_device(OTHER);
-    rig.hears("Screen. If you hear these words clearly, press Enter. Screen off.");
+    rig.hears("Screen. If you hear these words clearly, press Enter.");
+    rig.after(0);
+    rig.hears("Screen off");
+}
+
+#[test]
+fn off_is_not_said_once_it_is_no_longer_sure() {
+    // Before the words in front of it are over, something happens.
+    let changes: [fn(&mut Rig); 3] = [
+        |rig| rig.screen_answers(false),
+        |rig| rig.take(Event::Left),
+        |rig| press_all(rig, &[INSERT, CONTROL, ESCAPE]),
+    ];
+    for (change, is_ending) in [(0, false), (1, false), (2, false), (0, true), (1, true)] {
+        let folder = TempFolder::new();
+        let mut rig = Rig::start(&folder, Device::Playing, true);
+        rig.hears(GREETING);
+        rig.turn_screen();
+        let hold = rig.sound.hold_words(2);
+        if is_ending {
+            rig.ask_to_shut_down();
+        } else {
+            rig.press(DOWN);
+        }
+        rig.screen_answers(true);
+        rig.after(0);
+        changes[change](&mut rig);
+        drop(hold);
+        rig.is_over_in(SHORT * 3, 0);
+        assert_eq!(rig.shell.is_over(), is_ending);
+        assert!(!rig.sound.heard().contains("Screen off"), "{change}");
+    }
 }
 
 #[test]
@@ -1388,6 +1421,21 @@ fn a_restart_finds_the_sound_device_that_was_confirmed_last() {
     press_all(&mut rig, &[INSERT, CONTROL, R]);
     rig.change_device(OTHER);
     rig.hears(&format!("Speech reset to what it was at first. {other}"));
+}
+
+#[test]
+fn a_device_that_hung_is_not_the_one_that_was_confirmed_last() {
+    let folder = TempFolder::new();
+    let missing = FakeSound::MISSING;
+    let settings = format!("sound_device={missing}\nheard_device={OTHER}");
+    std::fs::write(folder.join("settings"), settings).unwrap();
+    std::fs::write(folder.join("device"), OTHER).unwrap();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    assert_eq!(rig.shell.preferences().devices(), [missing, USUAL]);
+    rig.change_device(USUAL);
+    press_all(&mut rig, &[INSERT, CONTROL, R]);
+    let devices = rig.shell.preferences().devices();
+    assert!(!devices.contains(&OTHER.into()), "{devices:?}");
 }
 
 #[test]
@@ -1537,8 +1585,51 @@ fn the_last_words_wait_for_another_sound_device() {
     rig.ask_to_shut_down();
     assert!(rig.shell.speaker().is_changing());
     rig.shuts_down();
-    assert!(rig.sound.heard().ends_with(NOT_SAVED));
+    rig.hears(&format!("Shutting down. {NOT_SAVED}"));
     assert_eq!(rig.sound.name(), USUAL);
+}
+
+#[test]
+fn the_last_words_go_on_if_sound_returns_just_in_time() {
+    let folder = TempFolder::new();
+    let mut rig = with_last_words(&folder);
+    rig.without_sound();
+    rig.ask_to_shut_down();
+    assert!(!rig.is_over_in(SHORT, 0));
+    // The device has the first letters, and not the second word.
+    let hold = rig.sound.hold_words(BUFFER + 3);
+    rig.with_sound();
+    hold.wait();
+    assert!(!rig.is_over_in(SHORT, 4));
+    assert!(!rig.is_over_in(SHORT, 8));
+    drop(hold);
+    rig.shuts_down();
+    assert!(rig.sound.heard().ends_with(NOT_SAVED));
+}
+
+#[test]
+fn failed_speech_does_not_cut_off_the_saving() {
+    let folder = TempFolder::new();
+    // The writer waits until somebody reads.
+    let pipe = folder.join("settings.new");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    press_all(&mut rig, &[INSERT, CONTROL, UP]);
+    rig.sound.set(Device::RunsDryAfter(3));
+    rig.ask_to_shut_down();
+    while !rig.ends() {
+        assert!(!rig.is_over_in(SHORT, 0));
+    }
+    assert!(!rig.is_over_in(SHORT, 4));
+    std::fs::read(&pipe).unwrap();
+    rig.shuts_down();
 }
 
 #[test]
@@ -2204,6 +2295,11 @@ impl Chance<'_> {
     fn shuts_down(&mut self) {
         self.done.push("shuts down".into());
         let began = self.heard().len();
+        // A doubt that is younger than three seconds is not told any more.
+        let words = self.rig.texts("queued").pop().unwrap_or_default();
+        if !words.contains(SCREEN_ON) {
+            self.forgive(SCREEN_ON);
+        }
         if self.below(2) == 0 {
             // In the middle of it another device has to be found.
             let known = self.known_devices();

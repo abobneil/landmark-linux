@@ -801,6 +801,9 @@ impl World {
                 self.tick(Duration::from_secs(4) * (second as u32 - 7));
             }
         }
+        // "Screen off" waits until nothing else is being said.
+        self.press(&[CONTROL]);
+        while self.deliver() {}
         *self.fake.hook.borrow_mut() = hook;
     }
 
