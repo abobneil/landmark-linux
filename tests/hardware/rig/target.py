@@ -26,6 +26,36 @@ print(len(panels), int("enabled" in panels), max(light, default=-1), int(any(mem
       int(any(memory[:len(memory) // 4])), int(bytes([144] * 3) in memory))
 """
 
+# Prints whether anything can be seen, from before a key press until its words are over: "power" and
+# the time whenever that changes, and "memory" and the time after each look. Reading all of the memory
+# takes most of a second, so it looks only at some places, and first finds some with the picture in them.
+WATCH = r"""import glob, os, threading, time
+SIZE, MOST = 4096, 24
+paths = [p for p in glob.glob("/sys/class/drm/card*-*/enabled") if p.split("-")[1] in ("eDP", "LVDS", "DSI")]
+files = [os.open(p, os.O_RDONLY) for p in paths + glob.glob("/sys/class/backlight/*/actual_brightness")]
+def watch_power():
+    last = None
+    while True:
+        now = int(any(os.pread(f, 20, 0).strip() not in (b"disabled", b"0") for f in files))
+        if now != last:
+            print("power", time.monotonic(), now, flush=True)
+        last = now
+        time.sleep(0.003)
+screen = os.open("/dev/fb0", os.O_RDONLY)
+memory = open("/dev/fb0", "rb").read()
+places = [at for at in range(0, len(memory), SIZE) if any(memory[at:at + SIZE])] or range(0, len(memory), SIZE)
+places = [places[(len(places) - 1) * n // (MOST - 1)] for n in range(MOST)]
+threading.Thread(target=watch_power, daemon=True).start()
+while True:
+    there = int(any(any(os.pread(screen, SIZE, at)) for at in places))
+    print("memory", time.monotonic(), there, flush=True)
+    time.sleep(0.01)
+"""
+
+# What was so before the tests, until put_back() has made it so again. It is there as a whole or not at all.
+BEFORE = "/var/lib/headland-rig"
+FRONT = "/sys/class/tty/tty0/active"  # the console in front, such as "tty1"
+
 
 class Target:
     def __init__(self, settings, folder):
@@ -63,15 +93,7 @@ class Target:
     def screen_problem(self, wanted):
         """What is wrong if the screen should be `wanted`, or "". The pictures are not compared."""
         panels, power, light, anything, picture, caption = map(int, self.root("python3 -", data=SCREEN.encode()).split())
-        if not panels:
-            raise RigError("the laptop has no built-in panel that could be checked")
-        if "caption" in wanted:
-            return "" if caption == (wanted == "a caption") else f"{wanted} was expected on the screen"
-        if wanted == "the screen on":
-            return "" if power and light and picture else "the screen is off or black"
-        found = [what for what, there in (("the panel has power", power), ("the panel is lit", light > 0),
-                                          ("the picture is still there to be read", anything)) if there]
-        return " and ".join(found)
+        return screen_problem(wanted, panels, power, light, anything, picture, caption)
 
     def version(self):
         """The checksum of the installed shell, so that no result mixes two versions of it."""
@@ -80,27 +102,45 @@ class Target:
     def disconnect(self):
         subprocess.run([*self.ssh, "-O", "exit", self.name], capture_output=True)
 
-    def choose_settings(self, chosen):
-        """Put these settings in the place of the person's own, for the next start. See script.Test."""
-        if not self.settings_path:
-            return
+    def note_before(self):
+        """Remember what the tests change, unless a run that broke off has left its note."""
         path = shlex.quote(self.settings_path)
-        if chosen is None:
-            write = f"rm -f {path}"
-        else:
-            # Otherwise Headland asks whether the person hears it.
-            lines = {"heard_device": chosen.get("sound_device") or self.audio_device, **chosen}
-            text = "".join(f"{name}={value}\n" for name, value in lines.items())
-            write = f"printf %s {shlex.quote(text)} > {path}; chown --reference=$(dirname {path}) {path}; chmod 600 {path}"
-        self.root(f"set -e; systemctl stop {self.service}; cd $(dirname {path}); "
-                  f"[ -e before-tests ] || if [ -e {path} ]; then cp -p {path} before-tests; else touch before-tests; fi; "
-                  f"{write}")
+        self.root(f"""set -e
+            [ ! -d {BEFORE} ] || exit 0
+            rm -rf {BEFORE}.new; mkdir -m 700 {BEFORE}.new; cd {BEFORE}.new
+            [ ! -e {path} ] || cp -p {path} settings
+            cat {FRONT} > console
+            if systemctl is-active -q {self.service}; then touch running; fi
+            sync; mv {BEFORE}.new {BEFORE}""")
 
-    def restore_settings(self):
+    def put_back(self):
+        """Make everything as it was before the tests. Can be repeated, and can break off anywhere."""
+        path = shlex.quote(self.settings_path)
+        self.root(f"""set -e
+            cd {BEFORE} 2>/dev/null || exit 0
+            systemctl stop {self.service}
+            rm -f {self.trace_path} {self.trace_path}.old
+            if [ -e settings ]; then cp -p settings {path}.new; mv {path}.new {path}; else rm -f {path}; fi
+            chvt "$(tr -dc 0-9 < console)"
+            [ ! -e running ] || systemctl start {self.service}
+            sync; rm -rf {BEFORE}.old; mv {BEFORE} {BEFORE}.old; rm -rf {BEFORE}.old""")
+
+    def prepare(self, chosen):
+        """Before the next start: the shell's console in front, and these settings in the place of the
+        person's own. See script.Test."""
+        write = "true"
         if self.settings_path:
             path = shlex.quote(self.settings_path)
-            self.root(f"cd $(dirname {path}) 2>/dev/null && [ -e before-tests ] || exit 0; systemctl stop {self.service}; "
-                      f"if [ -s before-tests ]; then mv before-tests {path}; else rm -f before-tests {path}; fi")
+            # Otherwise Headland asks whether the person hears it.
+            lines = {} if chosen is None else {"heard_device": chosen.get("sound_device") or self.audio_device, **chosen}
+            text = "".join(f"{name}={value}\n" for name, value in lines.items())
+            write = f"rm -f {path}" if chosen is None else (
+                f"printf %s {shlex.quote(text)} > {path}; chown --reference=$(dirname {path}) {path}; chmod 600 {path}")
+        self.root(f"""set -e
+            systemctl stop {self.service}
+            own=$(systemctl show -P TTYPath {self.service} | tr -dc 0-9)
+            chvt "${{own:-1}}"
+            {write}""")
 
     def restart_shell(self, wait=True):
         """Start the shell afresh with an empty trace. Returns the moment it was told to start.
@@ -145,6 +185,61 @@ class Target:
                 raise RigError("eSpeak NG on the laptop gave no sound")
             self.references[key] = (int.from_bytes(out[24:28], "little"), out[44:len(out) // 2 * 2])
         return self.references[key]
+
+
+def screen_problem(wanted, panels, power, light, anything, picture, caption):
+    if not panels or light < 0:
+        raise RigError("the laptop has no built-in panel whose power and light could be checked")
+    if wanted == "the screen off":
+        found = [what for what, there in (("the panel has power", power), ("the panel is lit", light),
+                                          ("the picture is still there to be read", anything)) if there]
+        return " and ".join(found)
+    # A caption that nobody can see is none, and that there is none shows only on a screen that is on.
+    if not (power and light and picture):
+        return "the screen is off or black"
+    if "caption" in wanted and caption != (wanted == "a caption"):
+        return f"{wanted} was expected on the screen"
+    return ""
+
+
+class Watch:
+    """Watches the screen of the laptop, to tell whether it was off before the shell said so."""
+
+    def __init__(self, target):
+        self.seen = []  # ("power" or "memory", time there, whether there was something to see)
+        self.process = subprocess.Popen([*target.ssh, target.name, f"sudo timeout 60 python3 -c {shlex.quote(WATCH)}"],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread.start()
+        deadline = time.monotonic() + 10
+        while {what for what, _, _ in list(self.seen)} != {"power", "memory"}:
+            if time.monotonic() > deadline or not self.thread.is_alive():
+                self.stop()
+                raise RigError("cannot watch the laptop's screen")
+            time.sleep(0.01)
+
+    def _read(self):
+        for line in self.process.stdout:
+            what, moment, there = line.split()
+            self.seen.append((what.decode(), float(moment), there == b"1"))
+
+    def problem(self, said):
+        """What could still be seen at the time `said` on the laptop's clock, or later. Or ""."""
+        for what, name in (("power", "the panel was on"), ("memory", "the picture was there to be read")):
+            seen = [(moment, there) for kind, moment, there in self.seen if kind == what]
+            dark_since = None
+            for moment, there in seen:
+                dark_since = None if there else moment if dark_since is None else dark_since
+            if dark_since is None:
+                return f"{name} all the time"
+            if dark_since > said:
+                return f"{name} up to {(dark_since - said) * 1000:.0f} ms after the last words began"
+        return ""
+
+    def stop(self):
+        self.process.terminate()
+        self.process.wait(timeout=10)
+        self.thread.join(timeout=3)
 
 
 class Clock:

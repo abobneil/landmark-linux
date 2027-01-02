@@ -8,16 +8,19 @@ expect a sound
 expect "Screen off" within 2 seconds
 expect the screen off
 press Ctrl+Alt+F2
+expect a sound
 expect "Text console 2. It does not speak. Press Control Alt F1 to come back." within 2 seconds
 expect the screen on
 press Ctrl+Alt+F1 at the text console
-expect "Launcher, list. Notes, 1 of 4. Screen off."
+expect "Launcher, list. Notes, 1 of 4."
+expect "Screen off" within 2 seconds
 expect the screen off
 press Insert+Ctrl+Escape
 expect a sound
 expect "Screen on" within 2 seconds
 expect the screen on
 press Ctrl+Alt+F2
+expect a sound
 expect "Text console 2. It does not speak. Press Control Alt F1 to come back." within 2 seconds
 press Ctrl+Alt+F1 at the text console
 expect "Launcher, list. Notes, 1 of 4."

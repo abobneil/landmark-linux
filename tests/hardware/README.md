@@ -43,8 +43,8 @@ What you can expect:
 - `expect unheard "Settings, 2 of 4"`. The shell says this to a sound device that the rig does not hear.
 - `expect failure of "Settings, 2 of 4"`. The shell reports that it could not speak this.
 - `expect a sound`. The sound at startup, right after the restart, or the one after a key press whose answer takes a moment. It has to be audible and short, but the rig does not check what kind of sound it is. After a key press, add `within the key to sound limit`.
-- `expect the screen on` and `expect the screen off`. Off means that the laptop's own panel has no power and no light, and that no picture is left in the memory that the screens show.
-- `expect a caption` and `expect no caption`. These and the two before come after the words. The rig only looks whether there is a caption, not what it says.
+- `expect the screen on` and `expect the screen off`. Off means that the laptop's own panel has no power and no light, and that no picture is left in the memory that the screens show. It also has to have been so before the last words began, because they may say so.
+- `expect a caption` and `expect no caption`. These and the two before come after the words. The rig only looks whether there is a caption on a screen that is on, not what it says.
 - `expect silence for 2 seconds`. Nothing is said for that long.
 - `expect "Settings, 2 of 4" within the key to sound limit`. The limit for this one key press is the one in `rig/limits.py`.
 - `expect key to sound within the limit`. This is the last step of a test with at least 20 key presses. It judges the delays of all of them together, against the limit in `rig/limits.py`.
@@ -105,7 +105,7 @@ The rig asks the laptop for the time all through a test and trusts the fastest a
 
 - `python3 -m unittest discover -s selftest` checks the parts that need no laptop.
 - `./run --prove` puts a small stand-in for the shell on the laptop, lets it make one mistake after another, and checks that the rig gives the right reason for each. If the real shell is installed, it steps aside and is put back.
-- `./run --remove-stand-in` cleans up if a run was broken off, and starts the real shell. Runs normally do that themselves. After Ctrl+C, wait two minutes: the KVM's computer notices at the end of the test it is in.
+- `./run --remove-stand-in` cleans up if a run was broken off: it starts the real shell and puts back what the person had chosen and the text console that was in front. Runs normally do that themselves. Until then a note of it stays on the laptop in `/var/lib/headland-rig`. After Ctrl+C, wait two minutes: the KVM's computer notices at the end of the test it is in.
 
 ## What it does not prove
 

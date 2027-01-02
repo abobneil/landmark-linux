@@ -1,8 +1,11 @@
 """Checks of the rig itself that need no laptop: python3 -m unittest discover -s selftest"""
 import array
 import math
+import os
 import random
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -251,6 +254,115 @@ class Chosen(unittest.TestCase):
                 script.parse("Test: x\nrestart Headland\n" + lines)
 
 
+class Before(unittest.TestCase):
+    """What the scripts for the laptop do to a person's settings and consoles, in a folder of this computer."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        for name, script_ in {"systemctl": """case "$1" in show) echo /dev/tty1;; stop) rm -f running;; start) touch running;;
+                              is-active) [ -e running ];; esac""", "chvt": 'echo "tty$1" > front', "sync": ""}.items():
+            program = self.folder / "bin" / name
+            program.parent.mkdir(exist_ok=True)
+            program.write_text(f"#!/bin/bash\ncd {self.folder}\n{script_}\n")
+            program.chmod(0o755)
+        (self.folder / "front").write_text("tty2\n")
+        (self.folder / "running").touch()
+        self.settings = self.folder / "settings"
+        for name, place in {"BEFORE": "before", "FRONT": "front"}.items():
+            patch = mock.patch.object(target, name, str(self.folder / place))
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.laptop = target.Target.__new__(target.Target)
+        self.laptop.service, self.laptop.trace_path = "shell", str(self.folder / "trace")
+        self.laptop.settings_path, self.laptop.audio_device = str(self.settings), "speakers"
+        self.laptop.root = self.root
+
+    def root(self, text):
+        path = f"{self.folder}/bin:{os.environ['PATH']}"
+        subprocess.run(["bash", "-c", text], check=True, env={**os.environ, "PATH": path})
+
+    def chosen(self):
+        return self.settings.read_text() if self.settings.exists() else None
+
+    def test_everything_is_as_it_was(self):
+        for before in ("rate=300\n", "", None):
+            # The rig may be told twice to begin and to end, and a run may break off before its end.
+            for runs in (1, 2):
+                with self.subTest(before=before, runs=runs):
+                    self.settings.unlink(missing_ok=True)
+                    if before is not None:
+                        self.settings.write_text(before)
+                    self.root("chvt 2")
+                    for chosen, written in (({"rate": "200"}, "heard_device=speakers\nrate=200\n"), (None, None),
+                                            ({}, "heard_device=speakers\n"))[:runs + 1]:
+                        self.laptop.note_before()
+                        self.laptop.prepare(chosen)
+                        self.assertEqual((self.folder / "front").read_text(), "tty1\n")
+                        self.assertEqual(self.chosen(), written)
+                    for _ in range(runs):
+                        self.laptop.put_back()
+                    self.assertEqual(self.chosen(), before)
+                    self.assertEqual((self.folder / "front").read_text(), "tty2\n")
+                    self.assertTrue((self.folder / "running").exists())
+                    self.assertFalse((self.folder / "before").exists())
+
+    def test_a_note_that_was_cut_short_does_not_count(self):
+        self.settings.write_text("rate=300\n")
+        (self.folder / "before.new").mkdir()
+        self.laptop.put_back()
+        self.assertEqual(self.settings.read_text(), "rate=300\n")
+        self.laptop.note_before()
+        self.laptop.prepare(None)
+        self.laptop.put_back()
+        self.assertEqual(self.settings.read_text(), "rate=300\n")
+
+
+class Screen(unittest.TestCase):
+    def test_off_means_no_power_no_light_and_no_picture(self):
+        problem = lambda *seen: target.screen_problem("the screen off", 1, *seen)  # noqa: E731
+        self.assertEqual(problem(0, 0, 0, 0, 0), "")
+        self.assertIn("power", problem(1, 0, 0, 0, 0))
+        self.assertIn("lit", problem(0, 5, 0, 0, 0))
+        self.assertIn("to be read", problem(0, 0, 1, 0, 0))
+
+    def test_a_caption_counts_only_if_it_can_be_seen(self):
+        for wanted, caption in (("a caption", 1), ("no caption", 0)):
+            problem = lambda *seen: target.screen_problem(wanted, 1, *seen)  # noqa: B023, E731
+            self.assertEqual(problem(1, 5, 1, 1, caption), "")
+            self.assertIn("expected", problem(1, 5, 1, 1, 1 - caption))
+            for unseen in ((0, 5, 1, 1), (1, 0, 1, 1), (1, 5, 1, 0)):
+                self.assertIn("off or black", problem(*unseen, caption))
+
+    def test_a_light_that_cannot_be_read_is_a_rig_problem(self):
+        for wanted in ("the screen on", "the screen off", "a caption"):
+            for panels, light in ((0, 5), (1, -1)):
+                with self.assertRaises(RigError):
+                    target.screen_problem(wanted, panels, 0, light, 0, 0, 0)
+
+    def watch(self, *seen):
+        watch = target.Watch.__new__(target.Watch)
+        watch.seen = list(seen)
+        return watch.problem(10.0)
+
+    def test_it_was_off_before_the_words(self):
+        on = [("power", 1.0, True), ("memory", 1.0, True)]
+        self.assertEqual(self.watch(*on, ("memory", 9.0, False), ("power", 9.9, False)), "")
+        self.assertIn("the panel was on up to 100 ms", self.watch(*on, ("memory", 9.0, False), ("power", 10.1, False)))
+        self.assertIn("read up to 200 ms", self.watch(*on, ("memory", 10.2, False), ("power", 9.0, False)))
+        self.assertIn("all the time", self.watch(*on))
+        # It came back for a moment.
+        self.assertIn("read up to 2000 ms", self.watch(("power", 1.0, False), ("memory", 1.0, False),
+                                                       ("memory", 11.0, True), ("memory", 12.0, False)))
+
+    def test_the_words_are_compared_with_the_screen(self):
+        group = runner.group_steps(script.parse('Test: x\nrestart Headland\nexpect "A"\nexpect the screen off').steps)[0]
+        group.utterances = [runner.Utterance(1, "A", there={"started": 7.0})]
+        group.watch = mock.Mock(problem=lambda said: f"at {said}")
+        self.assertEqual(runner.watch_problems(group), [(4, "at 7.0")])
+
+
 class KeyToSound(unittest.TestCase):
     bench = delay.BenchDelay(key=0.004, recording=0.010, doubt=0.001)
 
@@ -381,6 +493,45 @@ class Keys(unittest.TestCase):
         board.port.close.assert_called_once()
 
 
+class Pace(unittest.TestCase):
+    """That nothing expected is passed over."""
+
+    def pace(self, lines, events, problem=""):
+        group = runner.group_steps(script.parse("Test: x\nrestart Headland\n" + lines).steps)[-1]
+        group.began = group.at = 1.0
+        laptop = mock.Mock(screen_problem=mock.Mock(return_value=problem))
+        made = runner.Runner(laptop, None, {})
+        made.manner = {}
+        trace = mock.Mock(events=[{"id": 1, "text": "A", "event": name, "t_ms": at} for name, at in events])
+        with mock.patch.object(runner.time, "sleep"):
+            done = made._pace(group, trace, mock.Mock(here=lambda there: there), None)
+        return done, group.screen_problems
+
+    def test_the_screen_is_checked_after_the_rest_of_held_words(self):
+        lines = 'expect paused "A"\npress Shift\npress Shift\nexpect the rest\nexpect a caption'
+        events = [("queued", 100), ("started", 200), ("finished", 1500)]
+        self.assertEqual(self.pace(lines, events, "none"), (True, [(7, "none")]))
+
+
+class Unheard(unittest.TestCase):
+    def judge(self, started):
+        test = script.parse('Test: x\nrestart Headland\npress Left\nexpect unheard "A" within 5 seconds')
+        group = runner.group_steps(test.steps)[1]
+        group.began = group.at = 1.0
+        group.utterances = [runner.Utterance(1, "A", {"started": started, "finished": started + 1})]
+        rate, result = RATE, runner.Result("x")
+        silence = runner.array.array("h", [0] * 20 * rate).tobytes()
+        recording = mock.Mock(data=silence, sample_at=lambda t: int(t * rate), time_of=lambda s: s / rate)
+        with mock.patch.object(runner.capture, "RATE", rate):
+            runner.Runner(None, None, {})._judge_sound(
+                result, [group], recording, lambda _, text: result.failures.append(text), {}, whole=False)
+        return " / ".join(result.failures)
+
+    def test_they_have_a_limit_too(self):
+        self.assertEqual(self.judge(5.9), "")
+        self.assertIn("too slow", self.judge(6.1))
+
+
 class Whole(unittest.TestCase):
     """A whole run with everything but the judgement replaced."""
 
@@ -395,7 +546,7 @@ class Whole(unittest.TestCase):
                 mock.patch.object(runner.time, "sleep"):
             result = made.run(test, lambda name: mock.Mock())
         self.assertEqual(len(result.failures), 1)
-        self.assertIn("line 4: never reached", result.failures[0])
+        self.assertIn("line 2: not all", result.failures[0])
 
 
 if __name__ == "__main__":
