@@ -69,6 +69,8 @@ pub enum Effect {
     Console(u8),
     /// Hold the words that are being said, or go on with them.
     Pause,
+    /// The person wants silence, and not only other words.
+    Silence,
     /// The words come later. They are those of `devices_found`.
     Wait,
     /// Turn the screen on or off, as `light` says now. It has the words later.
@@ -345,8 +347,14 @@ impl Session {
                     effect: Some(Effect::Pause),
                 };
             }
-            // Every key press stops speech, and these do nothing more.
-            Action::Stop | Action::CommandKey => return Reaction::default(),
+            Action::Stop => {
+                return Reaction {
+                    say: None,
+                    effect: Some(Effect::Silence),
+                };
+            }
+            // Every key press stops speech, and this one does nothing more.
+            Action::CommandKey => return Reaction::default(),
         })
     }
 

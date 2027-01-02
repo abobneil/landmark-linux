@@ -395,6 +395,8 @@ impl<M: Machine> Shell<M> {
             return;
         }
         self.stop_speech();
+        // "Screen off" may wait for the end of other words, and would come now.
+        self.owes_off &= reaction.effect != Some(Effect::Silence);
         if reaction.effect == Some(Effect::ShutDown) {
             // This is another try.
             self.messages.remove(SHUT_DOWN_FAILED);
@@ -403,7 +405,7 @@ impl<M: Machine> Shell<M> {
             self.say(words);
         }
         match reaction.effect {
-            None | Some(Effect::Pause) => self.keep_position(),
+            None | Some(Effect::Pause | Effect::Silence) => self.keep_position(),
             Some(Effect::Wait) => self.speaker.sound_working(),
             Some(Effect::Screen) => {
                 self.messages.remove(SCREEN_NOT_ON);

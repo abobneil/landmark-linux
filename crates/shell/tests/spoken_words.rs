@@ -84,13 +84,14 @@ impl Person {
     }
 
     /// Presses keys together, in order, and lets them go. Only the last one
-    /// may do anything.
+    /// may do anything but end the words.
     fn react(&mut self, keys: &str) -> Reaction {
         let codes: Vec<u16> = keys.split('+').map(code).collect();
         let mut reaction = Reaction::default();
         for code in &codes {
             if let Some(press) = self.keyboard.change(*code, true) {
-                let is_early = reaction != Reaction::default();
+                let ends_words = reaction.effect == Some(Effect::Silence);
+                let is_early = reaction != Reaction::default() && !ends_words;
                 assert!(!is_early || self.learning, "too early in {keys}");
                 reaction = self.session.press(&press);
             }
@@ -114,7 +115,9 @@ impl Person {
     }
 
     fn press_in_silence(&mut self, keys: &str) -> &mut Self {
-        assert_eq!(self.react(keys), Reaction::default(), "after {keys}");
+        let effect = (keys == "control").then_some(Effect::Silence);
+        let expected = Reaction { say: None, effect };
+        assert_eq!(self.react(keys), expected, "after {keys}");
         self
     }
 }

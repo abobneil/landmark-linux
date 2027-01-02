@@ -19,6 +19,7 @@ If you run into one of them, or into something that is missing here, please open
 - **Another program that draws.** Headland cannot stop a program with full rights from drawing on the screen.
 - **External screens that stay powered.** An external screen that plays the sound goes black but keeps its power. A second external screen then does too.
 - **Temporary storage that is damaged.** If Headland cannot write its notes there, and then fails and starts again, the screen can come back on.
+- **Words that are already being spoken.** If the screen comes back on by itself just while "Screen off" is being said, or is part of an answer that is being spoken, the sentence is still finished.
 - **Repeating the last words.** Insert+X repeats what was said before, even if it is no longer true. To learn whether the screen is off now, ask where you are with Insert+Tab.
 - **A warning that comes late.** If the screen cannot be turned off, you are told after the words that are being spoken.
 

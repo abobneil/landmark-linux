@@ -1285,6 +1285,26 @@ fn what_happens_meanwhile_does_not_replace_the_words_for_a_new_device() {
 }
 
 #[test]
+fn control_leaves_silence_although_the_screen_went_off_meanwhile() {
+    for (key, speaks) in [(CONTROL, false), (INSERT, true)] {
+        let folder = TempFolder::new();
+        let mut rig = Rig::start(&folder, Device::Playing, true);
+        rig.hears(GREETING);
+        rig.turn_screen();
+        let hold = rig.sound.hold_words(2);
+        rig.press(F1);
+        rig.screen_answers(true);
+        rig.press(key);
+        drop(hold);
+        rig.is_over_in(SHORT * 3, 0);
+        assert_eq!(rig.texts("queued").contains(&"Screen off".into()), speaks);
+        // Who asks is told.
+        press_all(&mut rig, &[INSERT, TAB]);
+        rig.hears(&format!("{HERE} Screen off."));
+    }
+}
+
+#[test]
 fn off_is_not_said_once_it_is_no_longer_sure() {
     // Before the words in front of it are over, something happens.
     let changes: [fn(&mut Rig); 3] = [
