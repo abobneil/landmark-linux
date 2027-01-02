@@ -576,6 +576,49 @@ fn the_screen_knows_which_console_is_in_front() {
 }
 
 #[test]
+fn the_way_back_is_said_however_late_the_console_comes() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    let hold = rig.sound.hold_words(5);
+    for code in [CONTROL, ALT, F2] {
+        rig.take(Event::Key { code, down: true });
+    }
+    rig.after(2);
+    hold.wait();
+    // That it did not open is no longer true.
+    rig.take(Event::Left);
+    drop(hold);
+    rig.hears(ELSEWHERE);
+    assert_eq!(rig.texts("finished"), [GREETING, ELSEWHERE]);
+    // Once is enough.
+    rig.take(Event::Left);
+    rig.take(Event::Returned);
+    rig.hears(HERE);
+    assert_eq!(rig.texts("queued").len(), 4);
+}
+
+#[test]
+fn no_key_stays_down_after_a_stay_at_another_console() {
+    for (late, left) in [(false, false), (true, false), (false, true), (true, true)] {
+        let folder = TempFolder::new();
+        let mut rig = Rig::start(&folder, Device::Playing, true);
+        for code in [CONTROL, ALT, F2] {
+            rig.take(Event::Key { code, down: true });
+        }
+        if late {
+            rig.after(2);
+        }
+        if left {
+            rig.take(Event::Left);
+        }
+        rig.take(Event::Returned);
+        rig.press(DOWN);
+        rig.hears("Settings, 2 of 4");
+    }
+}
+
+#[test]
 fn a_very_short_stay_at_another_console_is_a_return() {
     let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);

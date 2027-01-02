@@ -212,27 +212,11 @@ impl<M: Machine> Shell<M> {
             // Typed before the switch, or meant for the other console.
             Event::Key { .. } if self.away => {}
             Event::Key { code, down } => return self.key(code, down),
-            Event::Left => {
-                self.away = true;
-                self.machine.in_front(false);
-                // The keys are let go at the other console.
+            // Only one of the two may come, and late. Keys that were down are
+            // let go at the other console in any case.
+            Event::Left | Event::Returned => {
                 self.keyboard.release_all();
-                self.session.forget_change();
-                self.follow_preferences();
-                if let Some((number, _)) = self.going_to.take() {
-                    let words = self.session.went_to_console(number);
-                    self.say(&words);
-                }
-            }
-            // After a very short stay at another console, this is all that comes.
-            Event::Returned if !self.away && self.going_to.is_none() => {}
-            Event::Returned => {
-                self.away = false;
-                self.going_to = None;
-                self.session.came_back();
-                self.machine.in_front(true);
-                self.stop_speech();
-                self.greet();
+                self.change_console(event == Event::Left);
             }
             Event::ScreenTurned { on, worked } => {
                 let words = self.session.screen_turned(on, worked);
@@ -295,6 +279,30 @@ impl<M: Machine> Shell<M> {
             }
         }
         ControlFlow::Continue(())
+    }
+
+    fn change_console(&mut self, away: bool) {
+        let asked = self.going_to.take();
+        if away == self.away && (away || asked.is_none()) {
+            return;
+        }
+        self.away = away;
+        self.machine.in_front(!away);
+        // Words about the place before are out of date.
+        self.stop_speech();
+        if !away {
+            self.session.came_back();
+            self.greet();
+            return;
+        }
+        self.session.forget_change();
+        self.follow_preferences();
+        let words = match asked {
+            Some((number, _)) => self.session.went_to_console(number),
+            // Somebody else did it, or it took too long.
+            None => self.session.is_elsewhere(),
+        };
+        self.say(&words);
     }
 
     fn key(&mut self, code: u16, down: bool) -> ControlFlow<()> {
