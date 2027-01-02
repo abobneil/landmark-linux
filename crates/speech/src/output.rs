@@ -108,10 +108,11 @@ impl<S: Sound, F: FnMut(Returned)> Output<S, F> {
         self.generation += 1;
     }
 
-    /// Plays one piece of silence while no words are in the device.
-    pub fn idle(&mut self) -> Result<(), NoSound> {
-        match self.give(&[0; PIECE]) {
-            // Nothing but silence is missing. The next piece opens it again.
+    /// Plays silence, or another sound that may be lost, while no words are in
+    /// the device.
+    pub fn idle(&mut self, samples: &[i16]) -> Result<(), NoSound> {
+        match self.give(samples) {
+            // No words are missing. The next piece opens it again.
             Err(NoSound::RanDry) => Ok(()),
             result => result.inspect_err(|_| self.lose()),
         }
@@ -124,6 +125,9 @@ impl<S: Sound, F: FnMut(Returned)> Output<S, F> {
 
     /// Goes to silence in 2 milliseconds. A hard cut would click.
     pub fn fade_out(&mut self) {
+        if self.last_sample == 0 {
+            return;
+        }
         let from = i32::from(self.last_sample);
         let steps = PIECE as i32 * 2 / 5;
         let ramp: Vec<i16> = (1..=steps)
@@ -142,6 +146,7 @@ impl<S: Sound, F: FnMut(Returned)> Output<S, F> {
             problem => {
                 self.sound.close();
                 self.given = 0;
+                self.last_sample = 0;
                 let problem = problem.err().unwrap_or(NoSound::Broken);
                 if problem == NoSound::Absent {
                     self.report.answer(Health::NoDevice);
