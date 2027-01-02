@@ -2279,6 +2279,11 @@ impl Chance<'_> {
             assert!(self.give(Event::Returned).is_continue());
             self.until_heard_on(device);
         }
+        // The time limits of the screen run out: that of "on", then of "off".
+        for seconds in [15, 20] {
+            self.wait(seconds);
+            self.until_heard_on(device);
+        }
         self.was_told(|_| true);
     }
 
