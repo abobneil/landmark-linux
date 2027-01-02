@@ -8,7 +8,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::{Health, NoSound, SAMPLE_RATE, Sound};
+use crate::{Health, NoSound, Returned, SAMPLE_RATE, Sound};
 
 /// 5 milliseconds. Words can be stopped after each piece.
 pub const PIECE: usize = SAMPLE_RATE as usize / 200;
@@ -16,6 +16,9 @@ pub const PIECE: usize = SAMPLE_RATE as usize / 200;
 /// A device that was lost must play this much silence before it gets words:
 /// 100 milliseconds.
 const PROOF: usize = PIECE * 20;
+
+/// While the device has this much to play, it can do without more for now.
+const ENOUGH: usize = PIECE * 2;
 
 /// A device that has more than this still to play has stopped playing: 1 second.
 const STALLED: usize = PIECE * 200;
@@ -41,28 +44,37 @@ impl Report {
 pub struct Output<S, F> {
     sound: S,
     report: Arc<Report>,
-    /// Called with the generation when words were lost and can be said again.
+    /// Called when words were lost and can be said again.
     on_return: F,
     generation: u64,
+    /// The name of the device.
+    device: String,
+    /// How often the shell asked for a device.
+    choice: u64,
     /// Whether the device may get words.
     ready: bool,
     /// Samples given to the device since it opened, and how many of them it
     /// still has to play.
     given: usize,
     waiting: usize,
+    /// When that was so.
+    looked_at: Instant,
     last_sample: i16,
 }
 
-impl<S: Sound, F: FnMut(u64)> Output<S, F> {
-    pub fn new(sound: S, report: Arc<Report>, on_return: F) -> Self {
+impl<S: Sound, F: FnMut(Returned)> Output<S, F> {
+    pub fn new(sound: S, device: &str, report: Arc<Report>, on_return: F) -> Self {
         Self {
             sound,
             report,
             on_return,
             generation: 0,
+            device: device.into(),
+            choice: 0,
             ready: false,
             given: 0,
             waiting: 0,
+            looked_at: Instant::now(),
             last_sample: 0,
         }
     }
@@ -83,19 +95,51 @@ impl<S: Sound, F: FnMut(u64)> Output<S, F> {
         self.waiting
     }
 
+    /// How long the device can do without more.
+    pub fn spare_time(&self) -> Duration {
+        let spare = self.waiting.saturating_sub(ENOUGH) as u32;
+        (Duration::from_secs(1) * spare / SAMPLE_RATE).saturating_sub(self.looked_at.elapsed())
+    }
+
     /// How many of the samples given were heard.
     pub fn played(&self) -> usize {
         self.given.saturating_sub(self.waiting)
     }
 
     pub fn ask_for_words(&mut self) {
-        (self.on_return)(self.generation);
+        (self.on_return)(Returned {
+            generation: self.generation,
+            device: self.device.clone(),
+            choice: self.choice,
+        });
     }
 
-    /// Plays one piece of silence while no words are in the device.
-    pub fn idle(&mut self) -> Result<(), NoSound> {
-        match self.give(&[0; PIECE]) {
-            // Nothing but silence is missing. The next piece opens it again.
+    /// The shell asked for a device so many times. Answers whether it did so
+    /// since the last call.
+    pub fn choose(&mut self, choice: u64) -> bool {
+        std::mem::replace(&mut self.choice, choice) != choice
+    }
+
+    pub fn device(&self) -> &str {
+        &self.device
+    }
+
+    /// Goes to another device. It has to prove itself like one that was lost.
+    pub fn change(&mut self, name: &str) {
+        self.sound.select(name);
+        self.device = name.into();
+        self.given = 0;
+        self.waiting = 0;
+        self.last_sample = 0;
+        self.ready = false;
+        self.generation += 1;
+    }
+
+    /// Plays silence, or another sound that may be lost, while no words are in
+    /// the device.
+    pub fn idle(&mut self, samples: &[i16]) -> Result<(), NoSound> {
+        match self.give(samples) {
+            // No words are missing. The next piece opens it again.
             Err(NoSound::RanDry) => Ok(()),
             result => result.inspect_err(|_| self.lose()),
         }
@@ -108,6 +152,9 @@ impl<S: Sound, F: FnMut(u64)> Output<S, F> {
 
     /// Goes to silence in 2 milliseconds. A hard cut would click.
     pub fn fade_out(&mut self) {
+        if self.last_sample == 0 {
+            return;
+        }
         let from = i32::from(self.last_sample);
         let steps = PIECE as i32 * 2 / 5;
         let ramp: Vec<i16> = (1..=steps)
@@ -126,6 +173,8 @@ impl<S: Sound, F: FnMut(u64)> Output<S, F> {
             problem => {
                 self.sound.close();
                 self.given = 0;
+                self.waiting = 0;
+                self.last_sample = 0;
                 let problem = problem.err().unwrap_or(NoSound::Broken);
                 if problem == NoSound::Absent {
                     self.report.answer(Health::NoDevice);
@@ -133,6 +182,7 @@ impl<S: Sound, F: FnMut(u64)> Output<S, F> {
                 return Err(problem);
             }
         };
+        self.looked_at = Instant::now();
         self.given += samples.len();
         self.last_sample = samples.last().copied().unwrap_or(self.last_sample);
         // At the first start every moment counts, and no words were lost yet.

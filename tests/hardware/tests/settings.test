@@ -1,0 +1,44 @@
+Test: Settings are heard at once, and kept or taken back
+
+restart Headland
+expect a sound within 3 seconds
+expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press s
+expect "Settings, 2 of 4"
+press Enter
+expect "Settings. Speech rate, 175 words a minute, 1 of 7."
+press Enter
+expect "Speech rate, 175 words a minute. Enter to keep. Escape to cancel."
+press Right
+speech is now 200 words a minute
+expect "200 words a minute"
+press Enter
+expect "Kept. 200 words a minute."
+press Down
+expect "Speech volume, 50 percent, 2 of 7"
+press Enter
+expect "Speech volume, 50 percent. Enter to keep. Escape to cancel."
+press Left
+expect "45 percent"
+press Escape
+expect "Back to 50 percent"
+press Down
+expect "Pitch, 50 percent, 3 of 7"
+press Enter
+expect "Pitch, 50 percent. Enter to keep. Escape to cancel."
+press Right
+pitch is now 55 percent
+expect "55 percent"
+press Escape
+pitch is now 50 percent
+expect "Back to 50 percent"
+press Down
+expect "Punctuation, some, 4 of 7"
+press Down
+expect "Typing echo, characters, 5 of 7"
+press Down
+expect "Sound device, Screen, 6 of 7"
+press Down
+expect "Screen at startup, on, 7 of 7"
+press Escape
+expect "Launcher. Settings, 2 of 4."

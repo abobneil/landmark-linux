@@ -1,0 +1,19 @@
+Test: Captions come with the words and go away after them
+
+restart Headland
+expect a sound within 3 seconds
+expect "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+expect a caption
+press Down
+expect "Settings, 2 of 4"
+expect silence for 5 seconds
+expect no caption
+press Insert+Alt+V
+expect "Captions off"
+expect no caption
+press Down
+expect "Help, 3 of 4"
+expect no caption
+press Insert+Alt+V
+expect "Captions on"
+expect a caption

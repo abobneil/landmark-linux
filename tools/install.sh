@@ -15,6 +15,7 @@
 #                          sound card and the number of a device: plughw:0,3
 #   HEADLAND_SPEECH_TRACE  record everything spoken and typed in this file
 #   HEADLAND_SHUT_DOWN     "reboot" on a test machine that nobody can turn on
+#   HEADLAND_CAPTIONS      "always" shows the words being spoken from the start
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -f local.env ]; then
@@ -26,7 +27,7 @@ read -ra ssh <<< "${HEADLAND_SSH:-ssh}"
 if [ "${1:-}" = --remove ]; then
     "${ssh[@]}" "$HEADLAND_TARGET" sudo sh << 'REMOTE'
 systemctl disable --now headland-shell.service
-rm -rf /usr/lib/headland /etc/headland /run/headland
+rm -rf /usr/lib/headland /usr/share/doc/headland /etc/headland /run/headland /var/lib/headland
 rm -f /usr/lib/systemd/system/headland-shell.service /usr/lib/sysusers.d/headland.conf \
     /usr/lib/sysctl.d/90-headland.conf /usr/lib/systemd/system.conf.d/90-headland.conf
 systemctl unmask getty@tty1.service
@@ -46,8 +47,10 @@ staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 cp -r system/. "$staging"
 install "$program" "$staging/usr/lib/headland/"
+# The letters of the picture are in the program, and their license asks for this.
+install -D crates/shell/font/OFL.TXT "$staging/usr/share/doc/headland/letters-license.txt"
 mkdir -p "$staging/etc/headland"
-for name in HEADLAND_AUDIO_DEVICE HEADLAND_SPEECH_TRACE HEADLAND_SHUT_DOWN; do
+for name in HEADLAND_AUDIO_DEVICE HEADLAND_SPEECH_TRACE HEADLAND_SHUT_DOWN HEADLAND_CAPTIONS; do
     if [ -n "${!name:-}" ]; then
         echo "$name=${!name}"
     fi
@@ -88,6 +91,7 @@ rm -r "$files"
 systemctl daemon-reload
 systemd-sysusers headland.conf
 own_account || { echo "The account for the shell is not as it should be." >&2; exit 1; }
+install -d -o headland -g headland -m 700 /var/lib/headland
 sysctl -q -p /usr/lib/sysctl.d/90-headland.conf
 # Nobody should lose the login on the first console to a shell that is silent.
 give_up() {
@@ -102,6 +106,11 @@ device=$(grep ^HEADLAND_AUDIO_DEVICE= /etc/headland/shell.env || true)
 timeout 20 runuser -u headland -- \
     env ${device:+"$device"} /usr/lib/headland/headland-shell --check-device ||
     give_up "The shell does not know this sound device."
+# That may be right, such as for a USB headset, so it is only said.
+card=$(sed -n 's/^HEADLAND_AUDIO_DEVICE=plughw:\([^,]*\),.*/\1/p' /etc/headland/shell.env)
+if [ ! -e "/proc/asound/${card:-0}" ] && [ ! -e "/proc/asound/card${card:-0}" ]; then
+    echo "The sound card ${card:-0} is not there at the moment. The shell waits for it in silence." >&2
+fi
 # This starts everything but the console and the sound card.
 timeout 20 runuser -u headland -- \
     env HEADLAND_AUDIO_DEVICE=null /usr/lib/headland/headland-shell --check ||

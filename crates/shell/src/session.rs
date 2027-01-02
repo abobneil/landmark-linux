@@ -1,27 +1,58 @@
 //! Where the person is, and what each key press does.
 
+use std::cell::{Ref, RefCell, RefMut};
+use std::rc::Rc;
+use std::time::Instant;
+
+use headland_speech::Manner;
+use headland_speech::alsa::SoundDevice;
 use headland_structure::{App, Next, Place};
 
-use crate::keys::{Key, Press};
+use crate::commands::{self, Action, Hint, Input, Request, Scope};
+use crate::help::{Help, Here};
+use crate::keys::{Key, Press, character_name};
+use crate::launcher::{Launcher, Shared};
+use crate::light::Light;
+use crate::preferences::{Preferences, QUESTION};
+use crate::settings::TypingEcho;
 use crate::spoken;
-
-/// Words a minute.
-const RATES: std::ops::RangeInclusive<u32> = 100..=450;
-const RATE_STEP: u32 = 25;
-const DEFAULT_RATE: u32 = 175;
 
 pub struct Session {
     /// The places the person came through. Never empty; the last is current.
     open: Vec<Open>,
-    rate: u32,
+    preferences: Shared,
+    /// Whether the next Enter says that the person hears the sound device.
+    asking: bool,
+    /// The setting that the person wants to change as soon as its values are
+    /// known.
+    beginning: Option<String>,
+    /// Whether keys only say what they do.
+    learning: bool,
+    /// What the person asked for last, to notice when they ask twice.
+    last_action: Option<Action>,
     last_words: String,
     /// The text console the shell itself is on.
     own_console: u8,
+    pub light: Light,
+    captions: bool,
 }
 
 struct Open {
     app: Box<dyn App>,
     cursor: usize,
+    /// For the first place of Help: the last words before it opened, because
+    /// the person may ask in Help to have them repeated.
+    words_before: Option<String>,
+}
+
+impl Open {
+    fn new(app: Box<dyn App>) -> Self {
+        Self {
+            app,
+            cursor: 0,
+            words_before: None,
+        }
+    }
 }
 
 /// What a key press leads to.
@@ -37,23 +68,60 @@ pub enum Effect {
     /// Show another text console. Nothing is said yet, because it may fail:
     /// `went_to_console` and `stayed` have the words for both.
     Console(u8),
+    /// Hold the words that are being said, or go on with them.
+    Pause,
+    /// The words come later. They are those of `devices_found`.
+    Wait,
+    /// Turn the screen on or off, as `light` says now. It has the words later.
+    Screen,
 }
 
 impl Session {
-    pub fn new(first: Box<dyn App>, own_console: u8) -> Self {
+    /// Starts in the launcher.
+    pub fn new(preferences: Preferences, own_console: u8) -> Self {
+        let preferences: Shared = Rc::new(RefCell::new(preferences));
         Self {
-            open: vec![Open {
-                app: first,
-                cursor: 0,
-            }],
-            rate: DEFAULT_RATE,
+            open: vec![Open::new(Box::new(Launcher {
+                preferences: preferences.clone(),
+            }))],
+            preferences,
+            asking: false,
+            beginning: None,
+            learning: false,
+            last_action: None,
             last_words: String::new(),
             own_console,
+            light: Light::new(true),
+            captions: false,
         }
     }
 
-    pub fn rate(&self) -> u32 {
-        self.rate
+    /// Whether the words being spoken are shown to a sighted person.
+    pub fn captions(&self) -> bool {
+        self.captions
+    }
+
+    pub fn set_captions(&mut self, on: bool) {
+        self.captions = on;
+    }
+
+    pub fn preferences(&self) -> Ref<'_, Preferences> {
+        self.preferences.borrow()
+    }
+
+    fn change_preferences(&self) -> RefMut<'_, Preferences> {
+        self.preferences.borrow_mut()
+    }
+
+    /// How words are spoken now.
+    pub fn manner(&self) -> Manner {
+        let preferences = self.preferences();
+        let settings = preferences.now();
+        Manner {
+            words_per_minute: settings.rate,
+            volume: settings.volume,
+            pitch: settings.pitch,
+        }
     }
 
     pub fn place(&self) -> Place {
@@ -64,18 +132,49 @@ impl Session {
         self.top().cursor
     }
 
-    pub fn can_go_back(&self) -> bool {
+    fn scope(&self) -> Scope {
+        if self.help().is_none() && self.preferences().is_trying() {
+            Scope::Value
+        } else if self.typed().is_some() {
+            Scope::Search
+        } else {
+            Scope::of(&self.place())
+        }
+    }
+
+    /// What the person typed in a list that can be searched.
+    pub fn typed(&self) -> Option<&str> {
+        self.top().app.typed()
+    }
+
+    /// The index of the first place of Help, if the person is in Help.
+    fn help(&self) -> Option<usize> {
+        self.open
+            .iter()
+            .position(|open| open.words_before.is_some())
+    }
+
+    /// The keys of this place.
+    pub fn hints(&self) -> Vec<Hint> {
+        let place = self.place();
+        let enter = place.content.enter(self.cursor());
+        commands::hints(self.scope(), enter, self.can_go_back())
+    }
+
+    fn can_go_back(&self) -> bool {
         self.open.len() > 1
     }
 
-    /// The first words after the computer starts.
+    /// The first words after the computer starts. With a sound device that the
+    /// person never confirmed, they ask for that.
     pub fn greeting(&mut self) -> String {
-        self.remember(format!("Headland. {}", self.arrival()))
-    }
-
-    /// The first words after the shell stopped unexpectedly and came back.
-    pub fn greeting_after_failure(&mut self) -> String {
-        self.remember(format!("Headland restarted. {}", self.arrival()))
+        self.asking = {
+            let preferences = self.preferences();
+            !preferences.is_device_known() && preferences.playing() == preferences.device()
+        };
+        let question = if self.asking { QUESTION } else { "" };
+        let words = format!("Headland. {} {question}", self.arrival());
+        self.remember(words.trim_end().into())
     }
 
     /// The place alone, when the shell has something else to say first.
@@ -107,73 +206,268 @@ impl Session {
     }
 
     pub fn press(&mut self, press: &Press) -> Reaction {
-        let reaction = self.react(press);
+        if self.learning {
+            let words = self.learn(press);
+            return Reaction::say(self.remember(words));
+        }
+        let Some((_, action)) = commands::find(press, self.scope()) else {
+            // Somebody who tries to move on has to know what they are in.
+            if self.scope() == Scope::Value && commands::find(press, Scope::List).is_some() {
+                let words = self.preferences().still_trying();
+                return Reaction::say(self.remember(words));
+            }
+            return Reaction::default();
+        };
+        self.perform(Request {
+            action,
+            from: Input::Keyboard,
+        })
+    }
+
+    /// Does what the person asked for, however they asked.
+    pub fn perform(&mut self, request: Request) -> Reaction {
+        let reaction = self.react(request.action);
         if let Some(words) = &reaction.say {
             self.last_words.clone_from(words);
         }
         reaction
     }
 
+    /// Says what a key does, without doing it. Only the key that brings speech
+    /// back does its work: a person who cannot hear does not know that they are
+    /// in keyboard help.
+    fn learn(&mut self, press: &Press) -> String {
+        const OFF: &str = "Keyboard help off";
+        let action = commands::find(press, self.scope()).map(|(_, action)| action);
+        let is_escape = press.key == Key::Escape;
+        let before = std::mem::replace(&mut self.last_action, is_escape.then_some(Action::Back));
+        if action == Some(Action::LearnKeys) || is_escape && before == Some(Action::Back) {
+            self.learning = false;
+            self.last_action = None;
+            return OFF.into();
+        }
+        let words = commands::describe(press, self.scope());
+        if action == Some(Action::RestoreSpeech) {
+            let restored = self.change_preferences().restore_speech();
+            return spoken::sentences(&[&words, &restored]);
+        }
+        if is_escape {
+            return spoken::sentences(&[&words, "Press it again to leave keyboard help"]);
+        }
+        words
+    }
+
     pub fn where_am_i(&mut self) -> String {
         let parent = self.open.iter().rev().nth(1).map(|open| open.app.place());
-        let words = spoken::where_am_i(&self.place(), self.cursor(), parent.as_ref());
+        let current = self.current();
+        let typed = self.typed();
+        let mut words = spoken::where_am_i(
+            &self.place(),
+            self.cursor(),
+            parent.as_ref(),
+            typed,
+            &current,
+        );
+        if self.learning {
+            words = spoken::sentences(&[&words, "Keyboard help is on"]);
+        }
+        if let Some(screen) = self.light.known() {
+            words = spoken::sentences(&[&words, screen]);
+        }
+        if self.asking {
+            words = spoken::sentences(&[&words, QUESTION]);
+        }
         self.remember(words)
     }
 
-    fn react(&mut self, press: &Press) -> Reaction {
-        let held = (press.command.is_some(), press.control, press.alt);
-        let say = match (held, press.key) {
-            ((true, false, false), Key::Tab) => self.where_am_i(),
-            ((true, false, false), Key::Character('h'))
-            | ((false, false, false), Key::Function(1)) => {
-                spoken::what_can_i_do(&self.place(), self.cursor(), self.can_go_back())
+    fn react(&mut self, action: Action) -> Reaction {
+        match action {
+            Action::Stop | Action::Pause | Action::CommandKey | Action::Repeat => {}
+            _ if std::mem::take(&mut self.asking) && action == Action::Choose => {
+                self.change_preferences().confirm_device();
+                return Reaction::say(self.arrival());
             }
-            ((true, false, false), Key::Character('r')) => self.last_words.clone(),
-            ((true, true, false), Key::Up) => self.change_rate(true),
-            ((true, true, false), Key::Down) => self.change_rate(false),
-            ((false, true, true), Key::Function(number @ 1..=6)) => {
-                return self.go_to_console(number);
-            }
-            ((false, false, false), key) => return self.move_or_choose(key),
-            _ => return Reaction::default(),
-        };
-        Reaction::say(say)
-    }
-
-    fn move_or_choose(&mut self, key: Key) -> Reaction {
-        let place = self.place();
+            _ => {}
+        }
+        if !matches!(action, Action::CommandKey | Action::Pause) {
+            self.beginning = None;
+        }
+        if !matches!(action, Action::Faster | Action::Slower | Action::CommandKey) {
+            self.change_preferences().rate_is_settled();
+        }
+        let before = self.last_action;
+        if action != Action::CommandKey {
+            self.last_action = Some(action);
+        }
         let cursor = self.cursor();
-        let last = place.content.len().saturating_sub(1);
-        Reaction::say(match key {
-            Key::Up if cursor == 0 => self.at_the_end("Top"),
-            Key::Down if cursor == last => self.at_the_end("Bottom"),
-            Key::Up => self.move_to(cursor - 1),
-            Key::Down => self.move_to(cursor + 1),
-            Key::Home => self.move_to(0),
-            Key::End => self.move_to(last),
-            Key::Character(letter) => self.jump_to(letter),
-            Key::Enter => match place.content.id(cursor) {
+        let last = self.place().content.len().saturating_sub(1);
+        Reaction::say(match action {
+            Action::Previous | Action::Next | Action::First | Action::Last
+                if self.place().content.is_empty() =>
+            {
+                self.current()
+            }
+            Action::Previous if cursor == 0 => "Top".into(),
+            Action::Next if cursor == last => "Bottom".into(),
+            Action::Previous => self.move_to(cursor - 1),
+            Action::Next => self.move_to(cursor + 1),
+            Action::First => self.move_to(0),
+            Action::Last => self.move_to(last),
+            Action::JumpTo(letter) => self.jump_to(letter),
+            Action::Choose => match self.place().content.id(cursor) {
                 Some(id) => return self.choose(id),
                 None => "Nothing to choose here".into(),
             },
-            Key::Escape if self.can_go_back() => self.go_back(),
-            Key::Escape => spoken::sentences(&["Already in the first place", &self.arrival()]),
-            _ => return Reaction::default(),
+            Action::Back if self.can_go_back() => self.go_back(),
+            Action::Back => spoken::sentences(&["Already in the first place", &self.arrival()]),
+            Action::WhereAmI => self.where_am_i(),
+            Action::WhatCanIDo if before == Some(action) && self.help().is_none() => {
+                self.open_help()
+            }
+            Action::WhatCanIDo => spoken::hints(&self.hints()),
+            Action::Help => self.open_help(),
+            Action::LearnKeys => {
+                self.learning = true;
+                self.last_action = None;
+                "Keyboard help on. Press a key to hear its use. Command 1 to exit.".into()
+            }
+            Action::Type(character) => self.type_character(character),
+            Action::Erase => self.erase(),
+            Action::Repeat if self.last_words.is_empty() => "Nothing to repeat".into(),
+            Action::Repeat => self.last_words.clone(),
+            Action::Less => self.change_preferences().step(false),
+            Action::More => self.change_preferences().step(true),
+            Action::Keep => self.change_preferences().keep(),
+            Action::Cancel => self.change_preferences().cancel(),
+            Action::Faster => self.change_preferences().change_rate(true),
+            Action::Slower => self.change_preferences().change_rate(false),
+            Action::RestoreSpeech => self.change_preferences().restore_speech(),
+            Action::Screen => {
+                self.light.turn(Instant::now());
+                return Reaction {
+                    say: None,
+                    effect: Some(Effect::Screen),
+                };
+            }
+            Action::Captions => {
+                self.captions = !self.captions;
+                format!("Captions {}", if self.captions { "on" } else { "off" })
+            }
+            Action::Console(number) => return self.go_to_console(number),
+            Action::Pause => {
+                return Reaction {
+                    say: None,
+                    effect: Some(Effect::Pause),
+                };
+            }
+            // Every key press stops speech, and these do nothing more.
+            Action::Stop | Action::CommandKey => return Reaction::default(),
         })
     }
 
     fn choose(&mut self, id: &str) -> Reaction {
         match self.top_mut().app.choose(id) {
             Next::Open(app) => {
-                self.open.push(Open { app, cursor: 0 });
+                self.open.push(Open::new(app));
                 Reaction::say(self.arrival())
             }
+            Next::Command(name) => self.carry_out(&name),
+            Next::Change => self.begin_change(id),
             Next::Back => Reaction::say(self.go_back()),
             Next::ShutDown => Reaction {
                 say: Some("Shutting down".into()),
                 effect: Some(Effect::ShutDown),
             },
         }
+    }
+
+    fn begin_change(&mut self, id: &str) -> Reaction {
+        let begun = self.change_preferences().begin(id);
+        begun.map_or_else(
+            || {
+                self.beginning = Some(id.into());
+                Reaction {
+                    say: None,
+                    effect: Some(Effect::Wait),
+                }
+            },
+            Reaction::say,
+        )
+    }
+
+    /// These are the sound devices that there are now. Answers with words if
+    /// the person waits for them.
+    pub fn devices_found(&mut self, devices: Vec<SoundDevice>) -> Option<String> {
+        self.change_preferences().devices_found(devices);
+        let id = self.beginning.take()?;
+        self.change_preferences().begin(&id)
+    }
+
+    fn open_help(&mut self) -> String {
+        let here = Here {
+            scope: self.scope(),
+            enter: self.place().content.enter(self.cursor()).map(Into::into),
+            can_go_back: self.can_go_back(),
+        };
+        self.open.push(Open {
+            words_before: Some(self.last_words.clone()),
+            ..Open::new(Box::new(Help(here)))
+        });
+        self.arrival()
+    }
+
+    /// Does a command from a list, in the place where the person was before
+    /// they came to Help. So nobody has to press several keys at once.
+    fn carry_out(&mut self, name: &str) -> Reaction {
+        let Some(command) = commands::named(name) else {
+            return Reaction::say(self.arrival());
+        };
+        if let Some(help) = self.help() {
+            self.last_words = self.open[help].words_before.take().unwrap_or_default();
+            self.open.truncate(help);
+        }
+        let explanation = match command.action {
+            _ if command.needs_letter() => "This works by pressing the letter itself",
+            Action::CommandKey => "Hold Insert or Caps Lock, and press another key",
+            // There are no words to stop any more.
+            Action::Stop | Action::Pause => "Nothing is being said",
+            // It ended while the person was in Help.
+            _ if !command.is_in(self.scope()) => "You are not changing this value any more",
+            action => return self.react(action),
+        };
+        Reaction::say(spoken::sentences(&[explanation, &self.arrival()]))
+    }
+
+    fn type_character(&mut self, character: char) -> String {
+        let echo = self.preferences().now().typing_echo;
+        let top = self.top_mut();
+        top.app.type_character(character);
+        top.cursor = 0;
+        let typed = top.app.typed().unwrap_or_default();
+        let word = typed.split_whitespace().next_back().unwrap_or_default();
+        let mut phrases = Vec::new();
+        if matches!(
+            echo,
+            TypingEcho::Characters | TypingEcho::CharactersAndWords
+        ) {
+            phrases.push(character_name(character));
+        }
+        let speaks_words = matches!(echo, TypingEcho::Words | TypingEcho::CharactersAndWords);
+        if character == ' ' && speaks_words && !word.is_empty() {
+            phrases.push(word.into());
+        }
+        phrases.push(self.current());
+        spoken::join(&phrases)
+    }
+
+    fn erase(&mut self) -> String {
+        let top = self.top_mut();
+        let Some(character) = top.app.erase() else {
+            return "Nothing to delete".into();
+        };
+        top.cursor = 0;
+        let deleted = format!("{} deleted", character_name(character));
+        spoken::sentences(&[&deleted, &self.current()])
     }
 
     fn go_back(&mut self) -> String {
@@ -198,11 +492,6 @@ impl Session {
         self.current()
     }
 
-    /// Says that there is nothing further, and stays.
-    fn at_the_end(&self, which: &str) -> String {
-        spoken::sentences(&[which, &self.current()])
-    }
-
     /// Goes to the next thing that starts with the letter, round past the end.
     fn jump_to(&mut self, letter: char) -> String {
         let content = self.place().content;
@@ -217,30 +506,59 @@ impl Session {
             });
         match found {
             Some(index) => self.move_to(index),
-            None => format!("Nothing starts with {}", letter.to_uppercase()),
+            None => format!("Nothing starts with {}", character_name(letter)),
         }
     }
 
-    fn change_rate(&mut self, faster: bool) -> String {
-        let (wanted, limit) = if faster {
-            (self.rate + RATE_STEP, "Fastest")
-        } else {
-            (self.rate - RATE_STEP, "Slowest")
-        };
-        if RATES.contains(&wanted) {
-            self.rate = wanted;
-            format!("{wanted} words a minute")
-        } else {
-            format!("{limit}. {} words a minute.", self.rate)
-        }
+    /// Ends a change that the person may not be able to hear, and says so.
+    pub fn give_up_change(&mut self) -> String {
+        let back = self.change_preferences().cancel();
+        self.remember(spoken::sentences(&["No key was pressed", &back]))
     }
 
+    /// The speaker found sound on this device.
+    pub fn plays_on(&mut self, device: &str) {
+        self.change_preferences().plays_on(device);
+        // The question is about the device that the person wants.
+        let is_that = self.preferences().device() == device;
+        self.asking &= is_that;
+    }
+
+    /// The person heard words on this device.
+    pub fn heard_on(&mut self, device: &str) {
+        self.change_preferences().heard_on(device);
+    }
+
+    /// The sound device that is being tried does not play. This one does.
+    pub fn device_failed(&mut self, playing: &str) -> String {
+        let words = self.change_preferences().device_failed(playing);
+        self.remember(words)
+    }
+
+    /// The person went to another console in the middle of a change.
+    pub fn forget_change(&mut self) {
+        self.change_preferences().cancel();
+        self.beginning = None;
+        self.learning = false;
+    }
+
+    /// On coming into a place: its name, then the thing the person is on.
     fn arrival(&self) -> String {
-        spoken::arrival(&self.place(), self.cursor())
+        let name = self.place().name;
+        let current = self.current();
+        match self.typed() {
+            Some("") => spoken::sentences(&[&name, "Type to search", &current]),
+            _ => spoken::sentences(&[&name, &current]),
+        }
     }
 
+    /// The thing the person is on.
     fn current(&self) -> String {
-        spoken::current(&self.place(), self.cursor())
+        let place = self.place();
+        if place.content.is_empty() && self.typed().is_some() {
+            return "Nothing found".into();
+        }
+        spoken::current(&place, self.cursor(), self.preferences().now().punctuation)
     }
 
     /// The words that "repeat" says.
@@ -248,7 +566,7 @@ impl Session {
         &self.last_words
     }
 
-    /// What was really said, if the shell put something before the words.
+    /// What was really said, with what the shell had to add.
     pub fn said(&mut self, words: &str) {
         self.last_words = words.into();
     }
@@ -266,47 +584,51 @@ impl Session {
         self.open.last_mut().expect("there is always a place")
     }
 
-    /// Where the person is, as text to come back to after a failure: the
-    /// speech rate, then the id chosen in each place, one a line.
+    /// Where the person is, as text to come back to after a failure: the id
+    /// chosen in each place, one a line, and a line before the first of Help.
     pub fn save(&self) -> String {
-        let mut saved = self.rate.to_string();
+        let mut lines = Vec::new();
         for open in &self.open {
-            saved.push('\n');
-            saved += open.app.place().content.id(open.cursor).unwrap_or_default();
+            if open.words_before.is_some() {
+                lines.push(HELP.into());
+            }
+            let content = open.app.place().content;
+            lines.push(content.id(open.cursor).unwrap_or_default().to_string());
         }
-        saved
+        lines.join("\n")
     }
 
     /// Goes back to a saved position, as far as it still exists.
     pub fn restore(&mut self, saved: &str) {
         // Not lines(), which would drop an empty id at the end.
-        let mut lines = saved.split('\n');
-        if let Some(rate) = lines.next().and_then(|rate| rate.parse().ok())
-            && RATES.contains(&rate)
-        {
-            self.rate = rate;
-        }
-        let mut ids = lines.peekable();
+        let mut ids = saved.split('\n').peekable();
         while let Some(id) = ids.next() {
             let content = self.place().content;
             // In a form the person starts again at the safe first answer.
             if matches!(content, headland_structure::Content::Form(_)) {
                 return;
             }
-            let Some(index) = (0..content.len()).find(|index| content.id(*index) == Some(id))
-            else {
+            let found = (0..content.len()).find(|index| content.id(*index) == Some(id));
+            self.top_mut().cursor = found.unwrap_or_default();
+            if ids.next_if_eq(&HELP).is_some() {
+                self.open_help();
+                continue;
+            }
+            if found.is_none() {
                 return;
-            };
-            self.top_mut().cursor = index;
+            }
             if ids.peek().is_some() {
                 let Next::Open(app) = self.top_mut().app.choose(id) else {
                     return;
                 };
-                self.open.push(Open { app, cursor: 0 });
+                self.open.push(Open::new(app));
             }
         }
     }
 }
+
+/// No id is like this.
+const HELP: &str = "?";
 
 impl Reaction {
     fn say(words: String) -> Self {

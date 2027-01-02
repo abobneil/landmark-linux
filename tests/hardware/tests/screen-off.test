@@ -1,0 +1,21 @@
+Test: Turning the screen off and on while speech goes on
+
+restart Headland
+expect a sound within 3 seconds
+expect "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+expect the screen on
+press Insert+Ctrl+Escape
+expect a sound within the key to sound limit
+expect "Screen off" within 2 seconds
+expect the screen off
+press Down
+expect "Settings, 2 of 4"
+press Insert+Tab
+expect "Launcher, list. Settings, 2 of 4. Screen off."
+expect the screen off
+press Caps Lock+Ctrl+Escape
+expect a sound within the key to sound limit
+expect "Screen on" within 2 seconds
+expect the screen on
+press Insert+Tab
+expect "Launcher, list. Settings, 2 of 4."

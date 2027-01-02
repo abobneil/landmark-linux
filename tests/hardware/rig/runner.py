@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from . import RigError, capture, delay, limits, sound
 from .keyboard import traced_names
 from .script import ACTIONS
-from .target import Clock, Trace
+from .target import Clock, Trace, Watch
 
 LIMIT = 0.5          # seconds from a key press (or the end of the last speech) to the next sound
 RESTART_LIMIT = 5.0
@@ -40,6 +40,9 @@ class Group:
     until: float = float("inf")  # when the next action began
     utterances: list = field(default_factory=list)
     keys: list = field(default_factory=list)
+    screen_problems: list = field(default_factory=list)  # (line, text)
+    watch: object = None  # saw the screen from before the action on, if it has to be off
+    done: bool = False    # everything that was expected came and was looked at
 
 
 @dataclass
@@ -115,6 +118,10 @@ def word_problems(group):
                                                              "failed: the shell could not speak it")))
         elif step.failed:
             continue
+        elif step.paused and ("cancelled" in times or "started" not in times):
+            problems.append((step.line, f'"{item.text}" should have been held, and not dropped'))
+        elif step.paused and times.get("finished", float("inf")) < group.until:
+            problems.append((step.line, f'"{item.text}" was over before the key that should hold it was pressed'))
         elif step.unspoken and ("started" in times or "cancelled" not in times):
             problems.append((step.line, f'"{item.text}" should have been dropped before it began'))
         elif step.unspoken and times["cancelled"] >= group.until - 0.005:
@@ -134,6 +141,16 @@ def word_problems(group):
     return problems
 
 
+def watch_problems(group):
+    """The screen has to be off before the words begin, because they may say so."""
+    if not group.watch:
+        return []
+    line = next(s.line for s in group.expected if s.text == "the screen off")
+    last = [u.there for u in group.utterances if "finished" in u.there][-1]
+    problem = group.watch.problem(last["started"], last["finished"])
+    return [(line, problem)] if problem else []
+
+
 class Runner:
     def __init__(self, target, keyboard, settings):
         self.target, self.keyboard, self.settings = target, keyboard, settings
@@ -144,10 +161,14 @@ class Runner:
         recorder = trace = clock = None
         groups = group_steps(test.steps)
         origin = None
-        self.speed = None  # words a minute, once a test has changed it
+        chosen = test.settings or {}
+        # Words a minute and pitch, as far as they are not the usual ones.
+        self.manner = {name: int(chosen[name]) for name in ("rate", "pitch") if name in chosen}
+        before = dict(self.manner)
         if any(s.kind == "key to sound" or s.key_limit for s in test.steps) and not self.bench:
             self.bench = delay.measure(self.target, self.keyboard, self.settings)
-        self._prepare_references(test.steps)  # now, so that the laptop is idle while it is listened to
+        self._prepare_references(test.steps, before)  # now, so that the laptop is idle while it is listened to
+        self.target.prepare(test.settings)
         try:
             recorder = capture.Recorder(self.settings["HEADLAND_KVM_AUDIO"])
             if groups[0].action.kind == "restart computer":
@@ -162,6 +183,8 @@ class Runner:
                 clock = Clock(self.target)
                 boot_note = ""
             for group in groups:
+                if any(s.text == "the screen off" for s in group.expected):
+                    group.watch = Watch(self.target)
                 if group.action.kind == "restart shell":
                     cut = any(s.kind == "sound" and s.interrupted for s in group.expected)
                     group.began = group.at = self.target.restart_shell(wait=not cut)
@@ -172,13 +195,19 @@ class Runner:
                     group.began, group.at = self.keyboard.press(group.action.text)
                 elif group.action.kind == "type":
                     group.began, group.at = self.keyboard.type(group.action.text)
-                if not self._pace(group, trace, clock, recorder):
+                group.done = self._pace(group, trace, clock, recorder)
+                if group.watch:
+                    group.watch.stop()
+                if not group.done:
                     break
             time.sleep(0.3)
             clock.check()
             trace.finish()
         finally:
             recording = recorder.stop() if recorder else None
+            for group in groups:
+                if group.watch:
+                    group.watch.stop()
             if clock:
                 clock.stop()
             if trace:
@@ -194,22 +223,23 @@ class Runner:
         result = Result(test.name)
         if boot_note:
             result.notes.append(boot_note)
-        self._judge(result, groups, trace, recording, clock, origin)
-        left = [g for g in groups if not g.at]
+        self._judge(result, groups, trace, recording, clock, origin, before)
+        left = [g for g in groups if not g.done]
         if left and not result.failures:
             # Everything came in the end, but too late for the test to wait for it.
-            result.failures.append(f"line {left[0].action.line}: never reached, the shell took too long before it")
+            result.failures.append(f"line {left[0].action.line}: not all that comes after this could be checked, "
+                                   "the shell took too long")
         if result.failures and not capture.screenshot(self.settings["HEADLAND_KVM_VIDEO"], keep("screen.png")):
             result.notes.append("no screenshot: the KVM's video is busy or missing")
         return result
 
-    def _prepare_references(self, steps):
-        rate = None
+    def _prepare_references(self, steps, manner):
+        manner = dict(manner)
         for step in steps:
-            if step.kind == "rate":
-                rate = int(step.text)
-            elif step.kind == "expect" and not step.failed and not step.unspoken:
-                self.target.reference(step.text, rate)
+            if step.kind in ("rate", "pitch"):
+                manner[step.kind] = int(step.text)
+            elif step.kind == "expect" and not (step.failed or step.unspoken or step.unheard):
+                self.target.reference(step.text, **manner)
 
     def _wait_for_keyboard(self):
         deadline = time.monotonic() + 20
@@ -221,8 +251,10 @@ class Runner:
     def _pace(self, group, trace, clock, recorder):
         """Wait until the expected speech is over. False when it went wrong, so the test can stop."""
         wanted = [s for s in group.expected if s.kind == "expect"]
-        self.speed = next((int(s.text) for s in group.expected if s.kind == "rate"), self.speed)
+        self.manner.update({s.kind: int(s.text) for s in group.expected if s.kind in ("rate", "pitch")})
         for step in group.expected:
+            if step.kind == "rest" and not self._rest(trace, clock):
+                return False
             if step.kind == "sound" and step.interrupted:
                 return self._into_sound(recorder, group.at, step.limit or LIMIT)
         quiet = max([SETTLE] + [s.limit for s in group.expected if s.kind == "silence"])
@@ -234,7 +266,7 @@ class Runner:
                     if u.times.get("queued", max(u.times.values())) >= group.began - 0.005]
 
         for count, step in enumerate(wanted, 1):
-            ends = {"started", "failed"} if step.interrupted else {"finished", "cancelled", "failed"}
+            ends = {"started", "failed"} if step.interrupted or step.paused else {"finished", "cancelled", "failed"}
             while True:
                 spoken = said()
                 if [u.text for u in spoken[:count]] != [s.text for s in wanted[:len(spoken[:count])]]:
@@ -248,16 +280,30 @@ class Runner:
                 if time.monotonic() > deadline:
                     return False
                 time.sleep(0.01)
-            deadline = time.monotonic() + (step.limit or base) + GRACE
-            if step.interrupted:
+            coming = wanted[count].limit if count < len(wanted) else None
+            deadline = time.monotonic() + (coming or base) + GRACE
+            if step.interrupted or step.paused:
                 # Let enough of it sound to recognise it. The next action then interrupts a loud part.
-                rate, data = self.target.reference(step.text, self.speed)
+                rate, data = self.target.reference(step.text, **self.manner)
                 moment = sound.loud_moment(data, rate, 0.45)
                 begun = spoken[count - 1].times.get("started", time.monotonic())
                 time.sleep(max(0.0, begun + moment - time.monotonic()))
                 return True
         time.sleep(quiet)
+        for step in group.expected:
+            if step.kind == "screen" and (problem := self.target.screen_problem(step.text)):
+                group.screen_problems.append((step.line, problem))
         return len(said()) == len(wanted)
+
+    def _rest(self, trace, clock):
+        """Wait until all words are over that were held. False when they do not go on."""
+        deadline = time.monotonic() + 15
+        while any(not {"finished", "cancelled", "failed"} & set(u.times) for u in collect(list(trace.events), clock)[0]):
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.01)
+        time.sleep(SETTLE)
+        return True
 
     def _into_sound(self, recorder, since, limit):
         """Wait until the sound that the next key interrupts has begun. False when none came."""
@@ -270,7 +316,7 @@ class Runner:
         time.sleep(max(0.0, begun + INTO_SOUND - time.monotonic()))
         return True
 
-    def _judge(self, result, groups, trace, recording, clock, origin):
+    def _judge(self, result, groups, trace, recording, clock, origin, manner):
         def fail(line, text):
             result.failures.append(f"line {line}: {text}")
 
@@ -289,11 +335,12 @@ class Runner:
         good = []
         for group in reached:
             if group.action.kind == "press":
-                wanted, traced = traced_names(group.action.text), [name for _, name in group.keys]
+                wanted = [] if group.action.elsewhere else traced_names(group.action.text)
+                traced = [name for _, name in group.keys]
                 if traced != wanted:
                     fail(group.action.line, f"{group.action.text} was pressed: the trace should say {quote(wanted)}, "
                                             f"it says {quote(traced) or 'nothing'}")
-            problems = word_problems(group)
+            problems = word_problems(group) + group.screen_problems or watch_problems(group)
             for line, text in problems:
                 fail(line, text)
             if problems or result.failures:
@@ -306,7 +353,7 @@ class Runner:
         missed = recording.gap(listening if origin is not None else 0)
         if missed > 0.02:
             raise RigError(f"the recorder missed {missed * 1000:.0f} ms of sound")
-        self._judge_sound(result, good, recording, fail, whole=len(good) == len(groups))
+        self._judge_sound(result, good, recording, fail, manner, whole=len(good) == len(groups))
         if origin is not None and good[0].utterances and result.lags:
             # By the laptop's own clock, which starts with the kernel: ours cannot tell how that
             # clock was set right before the network came up.
@@ -319,7 +366,7 @@ class Runner:
             if problem:
                 fail(last.line, problem)
 
-    def _judge_sound(self, result, groups, recording, fail, whole):
+    def _judge_sound(self, result, groups, recording, fail, manner, whole):
         first = recording.sample_at(groups[0].at)
         data = recording.data[first * capture.FRAME:]
         heard = sound.resample(sound.mono(data), capture.RATE)
@@ -331,10 +378,11 @@ class Runner:
             return recording.time_of(first + sample * capture.RATE // sound.RATE)
 
         explained = []
-        rate = None
+        manner = dict(manner)
+        held = None  # the reference for the words that wait, and how much of it was heard
         previous_end = 0
         interrupting = False  # whether this group cuts off the words of the one before
-        for group in groups:
+        for group, following in zip(groups, [*groups[1:], None]):
             spoken = iter(group.utterances)
             reference_time = group.at
             if interrupting and not group.utterances:
@@ -348,14 +396,25 @@ class Runner:
                     return
             first_sound = True
             for step in group.expected:
-                if step.kind == "rate":
-                    rate = int(step.text)
+                if step.kind in ("rate", "pitch"):
+                    manner[step.kind] = int(step.text)
+                    continue
+                if step.kind == "rest":
+                    rate, data, heard_to = held
+                    # Nobody knows to the millisecond where they were held, so a little is left out.
+                    rest = sound.after(data, rate, heard_to / sound.RATE + 0.15)
+                    match = sound.compare(heard, rest, rate, position(group.at), position(group.at + LIMIT + 0.3))
+                    if match.problem:
+                        fail(step.line, f"the rest of the words: {match.problem}")
+                        return
+                    explained.append((position(group.at), match.end))
+                    previous_end = match.end
                     continue
                 base = RESTART_LIMIT if group.action.kind.startswith("restart") else LIMIT
                 limit = step.limit or base
                 if step.kind == "sound":
-                    following = next((u.times["started"] for u in group.utterances if "started" in u.times), None)
-                    end = position(following or min(group.until, recording.time_of(len(recording.data) // capture.FRAME)))
+                    begins = next((u.times["started"] for u in group.utterances if "started" in u.times), None)
+                    end = position(begins or min(group.until, recording.time_of(len(recording.data) // capture.FRAME)))
                     begin = max(previous_end, position(group.at))
                     found = sound.sounds(heard[begin:end])
                     if not found:
@@ -372,6 +431,12 @@ class Runner:
                         explained.append((a, b))
                     previous_end = b
                     late = moment_of(a) - group.at
+                    if step.key_limit:
+                        problem, summary = judge_press(late, self.bench, 0)
+                        result.notes.append(summary)
+                        if problem:
+                            fail(step.line, problem)
+                        continue
                     result.notes.append(f"first sound after {late:.2f} s")
                     if late > limit:
                         fail(step.line, f"too slow: the sound came after {late:.2f} s, the limit is {limit:.2f} s")
@@ -382,8 +447,25 @@ class Runner:
                 if step.failed or step.unspoken:
                     continue
                 started = item.times["started"]
-                stopped = position(item.times["cancelled"]) if step.interrupted else None
-                ref_rate, ref_data = self.target.reference(item.text, rate)
+                if step.unheard:
+                    a, b = position(started), position(item.times["finished"])
+                    if max(map(abs, heard[a:b]), default=0) >= sound.AUDIBLE:
+                        fail(step.line, f'"{item.text}" was heard on this sound device')
+                        return
+                    late = started - reference_time
+                    if late > limit:
+                        fail(step.line, f'too slow: "{item.text}" began after {late:.2f} s, the limit is {limit:.2f} s')
+                    # The device before it may still play the sound that says: wait.
+                    explained.append((position(group.at), position(group.at + SIGNAL)))
+                    previous_end, first_sound = b, False
+                    reference_time = item.times["finished"]
+                    continue
+                stopped = None
+                if step.interrupted:
+                    stopped = position(item.times["cancelled"])
+                elif step.paused:
+                    stopped = position(following.keys[-1][0])
+                ref_rate, ref_data = self.target.reference(item.text, **manner)
                 # First, because clipping also bends the wave until it no longer matches the words.
                 ended = item.times.get("finished", item.times.get("cancelled"))
                 a, b = recording.sample_at(started), recording.sample_at(ended)
@@ -392,7 +474,7 @@ class Runner:
                     fail(step.line, f'"{item.text}": the sound is clipped, {flat} samples are at full scale')
                     return
                 match = sound.compare(heard, ref_data, ref_rate, max(previous_end, position(started - BEFORE)),
-                                      position(started + AFTER), position(ended + BEFORE), stopped)
+                                      position(started + AFTER), stopped or position(ended + BEFORE), stopped)
                 if match.problem:
                     fail(step.line, f'"{item.text}": {match.problem}')
                     return
@@ -403,6 +485,7 @@ class Runner:
                 else:
                     explained.append((match.start, match.end + int(STOPS * sound.RATE)))
                     previous_end = match.end
+                    held = (ref_rate, ref_data, match.end - match.start) if step.paused else held
                 if match.alone:
                     result.lags.append(moment_of(match.onset) - started)
                 result.differences.append(match.difference)
@@ -416,7 +499,7 @@ class Runner:
                     result.notes.append(summary)
                     if problem:
                         fail(step.line, f'"{item.text}": {problem}')
-                elif first_sound and group.action.kind == "press" and match.alone:
+                elif first_sound and group.keys and match.alone:
                     result.delays.append(delay)
                     result.key_delays.append(group.keys[-1][0] - group.at)
                     result.trace_delays.append(started - group.keys[-1][0])
@@ -425,7 +508,7 @@ class Runner:
                                     f"the limit is {limit * 1000:.0f} ms")
                 reference_time = moment_of(match.end)
                 first_sound = False
-            interrupting = any(step.interrupted for step in group.expected)
+            interrupting = any(step.interrupted or step.paused for step in group.expected)
         if not whole:
             return
         for a, b in sound.sounds(heard):

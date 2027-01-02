@@ -13,6 +13,7 @@ DEFAULTS = {
     "HEADLAND_SERVICE": "headland-shell.service",
     "HEADLAND_PROGRAM": "/usr/lib/headland/headland-shell",
     "HEADLAND_TRACE": "/run/headland/speech-trace.jsonl",
+    "HEADLAND_SETTINGS": "/var/lib/headland/settings",  # what the person has chosen. The stand-in has none
     "HEADLAND_AUDIO_DEVICE": "default",      # where the stand-in plays; the real shell has its own
     # What the shell tells eSpeak NG. The reference speech is made with the same settings.
     "HEADLAND_VOICE": "en-us",

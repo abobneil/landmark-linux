@@ -28,11 +28,14 @@ People who are not technical, people who have recently lost their sight and peop
 
 ## What it does not do yet
 
-- There is nothing to download. So far a first speaking shell starts on a test computer, with a launcher and no apps.
+- There is nothing to download. So far a first speaking shell starts on a test computer, with a launcher, settings and help, and no apps.
 - Speech comes first. Braille output is part of the design, but Headland will not claim braille works until a braille user has tested it.
+- Turning the screen off cuts the power of the built-in display. An external screen that also plays the sound only goes black, because without power it would be silent.
 - Magnification and other low-vision features are not part of the first release.
 - No computer's firmware speaks today, so installing Headland needs a sighted person once, to change firmware settings.
 - Headland runs only apps written for it. Its own browser, email and document apps will be built one at a time, and until they exist Headland will not replace the computer you use now.
+
+Faults and gaps we already know about are in the [list of known limits](docs/known-limits.md).
 
 ## How it is built
 
@@ -57,4 +60,4 @@ You do not need to be a programmer to help. The project most needs to hear from 
 
 Headland is free software, licensed under the GNU General Public License, version 3 or (at your option) any later version. The full text is in [LICENSE](LICENSE).
 
-Software that Headland bundles from other projects keeps its own license. The shell contains, in Debian's versions, the eSpeak NG voice (GNU General Public License, version 3 or later), the ALSA library and the GNU C Library (GNU Lesser General Public License, version 2.1 or later), and the sonic library (Apache License 2.0).
+Software that Headland bundles from other projects keeps its own license. The shell contains, in Debian's versions, the eSpeak NG voice (GNU General Public License, version 3 or later), the ALSA library and the GNU C Library (GNU Lesser General Public License, version 2.1 or later), and the sonic library (Apache License 2.0). The letters of its picture are made from Terminus Font by Dimitar Toshkov Zhekov (SIL Open Font License, version 1.1). [That license](crates/shell/font/OFL.TXT) is installed with the shell.

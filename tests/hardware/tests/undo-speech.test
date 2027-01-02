@@ -1,0 +1,26 @@
+Test: One key brings back speech from before the last change
+Settings: rate=225, pitch=80, volume=30
+
+restart Headland
+expect a sound within 3 seconds
+expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press Insert+Control+Up
+speech is now 250 words a minute
+expect "250 words a minute"
+press Insert+Control+Up
+speech is now 275 words a minute
+expect "275 words a minute"
+press Down
+expect "Settings, 2 of 4"
+press Insert+Control+R
+speech is now 225 words a minute
+pitch is now 80 percent
+expect "Speech restored."
+press Caps Lock+Control+R
+speech is now 175 words a minute
+pitch is now 50 percent
+expect "Speech reset to what it was at first."
+press Insert+Control+R
+speech is now 225 words a minute
+pitch is now 80 percent
+expect "Speech restored."

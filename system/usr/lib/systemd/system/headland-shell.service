@@ -6,6 +6,7 @@ DefaultDependencies=no
 After=systemd-sysusers.service systemd-udev-trigger.service
 Conflicts=shutdown.target
 Before=shutdown.target
+WantsMountsFor=/var/lib/headland
 # Never give up on bringing speech back.
 StartLimitIntervalSec=0
 
@@ -18,6 +19,11 @@ EnvironmentFile=-/etc/headland/shell.env
 RuntimeDirectory=headland
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
+# The settings of the person. Not with StateDirectory=, because then the shell
+# would not start at all if the folder is missing and the disk cannot be written.
+# Without the folder it speaks with the usual settings.
+Environment=STATE_DIRECTORY=/var/lib/headland
+ReadWritePaths=-/var/lib/headland
 
 Restart=always
 RestartSec=100ms
@@ -45,9 +51,17 @@ TTYVHangup=yes
 Nice=-10
 OOMScoreAdjust=-900
 
-# The shell needs a console, a sound card and nothing else.
+# The shell needs a console, a sound card, a screen and nothing else.
 User=headland
-SupplementaryGroups=audio
+SupplementaryGroups=audio video
+DevicePolicy=closed
+DeviceAllow=/dev/tty1 rw
+# Sound, framebuffers and displays, by the numbers that Linux gives them for
+# good. systemd knows their names only once the drivers are there, and a sound
+# device may also be plugged in later.
+DeviceAllow=char-116 rw
+DeviceAllow=char-29 rw
+DeviceAllow=char-226 rw
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 ProtectSystem=strict

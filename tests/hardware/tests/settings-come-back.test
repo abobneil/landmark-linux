@@ -1,0 +1,20 @@
+Test: A change that nobody confirms comes back by itself
+# The person hears that the old value is back 10 seconds after the last key.
+Settings: rate=150, volume=15
+
+restart Headland
+expect a sound within 3 seconds
+expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press s
+expect "Settings, 2 of 4"
+press Enter
+expect "Settings. Speech rate, 150 words a minute, 1 of 7."
+press s
+expect "Speech volume, 15 percent, 2 of 7"
+press Enter
+expect "Speech volume, 15 percent. Enter to keep. Escape to cancel."
+press Left
+expect "10 percent"
+expect "No key was pressed. Back to 15 percent." within 12 seconds
+press Up
+expect "Speech rate, 150 words a minute, 1 of 7"

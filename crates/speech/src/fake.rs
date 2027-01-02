@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::{NoSound, SAMPLE_RATE, Sound, Voice};
+use crate::alsa::SoundDevice;
+use crate::{LoadVoice, Manner, NoSound, Part, SAMPLE_RATE, Sound, Voice};
 
 /// A new folder that nobody else can use. It is there as long as this is.
 pub struct TempFolder(PathBuf);
@@ -43,9 +44,9 @@ impl Drop for TempFolder {
 }
 
 /// The fake voice makes this many samples for each letter.
-const LETTER: usize = SAMPLE_RATE as usize / 200;
+pub const LETTER: usize = SAMPLE_RATE as usize / 200;
 
-/// "Speaks" each letter as one value, after some silence.
+/// "Speaks" each byte as one value, after some silence.
 pub struct FakeVoice;
 
 impl FakeVoice {
@@ -53,23 +54,45 @@ impl FakeVoice {
     pub const FAILS: &str = "(fails)";
     /// The voice says it spoke this text, but makes no sound.
     pub const MUTE: &str = "(mute)";
+    /// The voice never comes back from this text.
+    pub const HANGS: &str = "(hangs)";
+
+    pub fn load() -> LoadVoice {
+        Box::new(|| Ok(Box::new(Self)))
+    }
 }
 
 impl Voice for FakeVoice {
     fn speak(
         &mut self,
         text: &str,
-        _words_per_minute: u32,
-        out: &mut dyn FnMut(&[i16]) -> ControlFlow<()>,
+        _manner: Manner,
+        out: &mut dyn FnMut(Part) -> ControlFlow<()>,
     ) -> Result<(), String> {
-        if out(&[0; LETTER * 2]).is_break() || text == Self::MUTE {
+        let mut word = text.len();
+        if out(Part::Samples(&[0; LETTER * 2])).is_break() || text == Self::MUTE {
             return Ok(());
+        }
+        if text == Self::HANGS {
+            loop {
+                thread::park();
+            }
         }
         if text == Self::FAILS {
             return Err("the fake voice fails".into());
         }
-        for byte in text.bytes() {
-            if out(&[i16::from(byte) * 100; LETTER]).is_break() {
+        for (index, byte) in text.bytes().enumerate() {
+            // A word begins after each space.
+            let before = &text.as_bytes()[..index];
+            let start = before
+                .iter()
+                .rposition(|b| *b == b' ')
+                .map_or(0, |space| space + 1);
+            if start != word {
+                word = start;
+                let _ = out(Part::Word(word));
+            }
+            if out(Part::Samples(&[i16::from(byte) * 100; LETTER])).is_break() {
                 break;
             }
         }
@@ -93,6 +116,21 @@ pub enum Device {
     Hung,
 }
 
+/// Two devices to choose from, and one that is gone when it is used, unless it
+/// is plugged in.
+pub fn devices() -> Vec<SoundDevice> {
+    let device = |number: u32, name: &str, words: &str| SoundDevice {
+        name: name.into(),
+        numbered: format!("plughw:0,{number}"),
+        words: words.into(),
+    };
+    vec![
+        device(0, FakeSound::USUAL, "Speakers or headphones"),
+        device(3, FakeSound::OTHER, "Screen"),
+        device(7, FakeSound::MISSING, "Jabra Link 380"),
+    ]
+}
+
 /// A device that holds some samples before they are heard, like a real one.
 #[derive(Clone)]
 pub struct FakeSound {
@@ -101,6 +139,9 @@ pub struct FakeSound {
 
 struct State {
     device: Device,
+    name: String,
+    /// The names of devices that are not there for now.
+    unplugged: Vec<String>,
     buffer: VecDeque<i16>,
     heard: Vec<i16>,
     /// How many pieces of words it has taken since it opened.
@@ -142,6 +183,8 @@ impl FakeSound {
         Self {
             state: Arc::new(Mutex::new(State {
                 device,
+                name: String::new(),
+                unplugged: vec![Self::MISSING.into()],
                 buffer: VecDeque::new(),
                 heard: Vec::new(),
                 words: 0,
@@ -156,6 +199,24 @@ impl FakeSound {
         self.lock().device = device;
     }
 
+    pub fn unplug(&self, name: &str) {
+        self.lock().unplugged.push(name.into());
+    }
+
+    pub fn plug_in(&self, name: &str) {
+        self.lock().unplugged.retain(|other| other != name);
+    }
+
+    pub const USUAL: &str = "plughw:Fake,0";
+    pub const OTHER: &str = "plughw:Fake,3";
+    /// Not there at first.
+    pub const MISSING: &str = "plughw:Fake,7";
+
+    /// The name of the device in use.
+    pub fn name(&self) -> String {
+        self.lock().name.clone()
+    }
+
     /// Takes this many pieces of the next words and of what follows them, and
     /// then nothing until the answer is dropped.
     pub fn hold_words(&self, pieces: usize) -> Hold {
@@ -165,9 +226,10 @@ impl FakeSound {
 
     /// The letters that were heard whole.
     pub fn heard(&self) -> String {
-        self.heard_samples()
+        self.lock()
+            .heard
             .chunk_by(|a, b| a == b)
-            .filter(|run| run.len() % LETTER == 0)
+            .filter(|run| run[0] != 0 && run.len() % LETTER == 0)
             .flat_map(|run| {
                 let letter = (run[0] / 100) as u8 as char;
                 std::iter::repeat_n(letter, run.len() / LETTER)
@@ -177,7 +239,9 @@ impl FakeSound {
 
     /// Everything that was heard, without silence.
     pub fn heard_samples(&self) -> Vec<i16> {
-        self.lock().heard.clone()
+        let mut heard = self.lock().heard.clone();
+        heard.retain(|sample| *sample != 0);
+        heard
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -188,13 +252,24 @@ impl FakeSound {
 impl Sound for FakeSound {
     fn write(&mut self, samples: &[i16]) -> Result<(), NoSound> {
         let words = samples.iter().any(|sample| *sample != 0);
+        if !words {
+            // A real one takes its time. This is enough to spare the processor.
+            thread::sleep(Duration::from_micros(50));
+        }
         loop {
             let mut state = self.lock();
             state.counting |= words && state.hold_after.is_some();
             if state.counting && state.hold_after == Some(0) {
                 state.holding = true;
             } else {
-                match state.device {
+                let all = [FakeSound::USUAL, FakeSound::OTHER, FakeSound::MISSING];
+                let is_here = all.contains(&&*state.name) && !state.unplugged.contains(&state.name);
+                let device = if !is_here {
+                    Device::Absent
+                } else {
+                    state.device
+                };
+                match device {
                     Device::Absent => return Err(NoSound::Absent),
                     Device::RunsDry => return Err(NoSound::RanDry),
                     Device::Broken => return Err(NoSound::Broken),
@@ -225,7 +300,14 @@ impl Sound for FakeSound {
     fn close(&mut self) {
         let mut state = self.lock();
         state.buffer.clear();
+        // Keeps a letter that was cut off apart from the next one.
+        state.heard.push(0);
         state.words = 0;
+    }
+
+    fn select(&mut self, name: &str) {
+        self.close();
+        self.lock().name = name.into();
     }
 }
 

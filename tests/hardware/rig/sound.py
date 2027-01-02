@@ -245,6 +245,14 @@ def _dropout(heard, reference, start, lags):
     return None
 
 
+def after(data, rate, seconds):
+    """What is left of the 16-bit sound `data` so long after its first audible sample."""
+    samples = array.array("h", data)
+    loud = max(map(abs, samples))
+    first = next(i for i, s in enumerate(samples) if abs(s) > loud / 100)
+    return samples[first + int(seconds * rate):].tobytes()
+
+
 def loud_moment(data, rate, after):
     """The first moment, in seconds from the first sound, from `after` on in which the speech is loud
     for 120 ms. Interrupting it in a pause would prove nothing."""
