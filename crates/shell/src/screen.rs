@@ -517,7 +517,7 @@ fn check_power(screens: &[Plugged], others_too: bool) -> io::Result<()> {
 mod tests {
     use super::*;
     use headland_speech::fake::{Device, FakeSound, FakeVoice};
-    use headland_speech::{Devices, Manner, Progress, Speaker, Trace};
+    use headland_speech::{Manner, Progress, Speaker, Trace};
     use headland_structure::{Content, Place};
     use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 
@@ -654,16 +654,12 @@ mod tests {
     }
 
     fn words_that_are_over() -> Arc<Progress> {
-        let devices = Devices {
-            wanted: "default".into(),
-            safe: "default".into(),
-        };
         let mut speaker = Speaker::start(
             vec![FakeVoice::load()],
             |_| FakeSound::new(Device::Playing),
-            devices,
-            Vec::new,
-            Vec::new,
+            vec!["default".into()],
+            || Vec::new().into(),
+            || Vec::new().into(),
             Trace::off(),
             |_| {},
         );

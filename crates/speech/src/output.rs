@@ -47,8 +47,10 @@ pub struct Output<S, F> {
     /// Called when words were lost and can be said again.
     on_return: F,
     generation: u64,
-    /// Whether this is the device to use when the wanted one does not play.
-    is_safe_one: bool,
+    /// The name of the device.
+    device: String,
+    /// How often the shell asked for a device.
+    choice: u64,
     /// Whether the device may get words.
     ready: bool,
     /// Samples given to the device since it opened, and how many of them it
@@ -61,13 +63,14 @@ pub struct Output<S, F> {
 }
 
 impl<S: Sound, F: FnMut(Returned)> Output<S, F> {
-    pub fn new(sound: S, report: Arc<Report>, on_return: F) -> Self {
+    pub fn new(sound: S, device: &str, report: Arc<Report>, on_return: F) -> Self {
         Self {
             sound,
             report,
             on_return,
             generation: 0,
-            is_safe_one: false,
+            device: device.into(),
+            choice: 0,
             ready: false,
             given: 0,
             waiting: 0,
@@ -106,14 +109,20 @@ impl<S: Sound, F: FnMut(Returned)> Output<S, F> {
     pub fn ask_for_words(&mut self) {
         (self.on_return)(Returned {
             generation: self.generation,
-            on_safe_device: self.is_safe_one,
+            device: self.device.clone(),
+            choice: self.choice,
         });
     }
 
+    /// The next change is the shell's own.
+    pub fn was_chosen(&mut self) {
+        self.choice += 1;
+    }
+
     /// Goes to another device. It has to prove itself like one that was lost.
-    pub fn change(&mut self, name: &str, is_safe_one: bool) {
+    pub fn change(&mut self, name: &str) {
         self.sound.select(name);
-        self.is_safe_one = is_safe_one;
+        self.device = name.into();
         self.given = 0;
         self.waiting = 0;
         self.last_sample = 0;

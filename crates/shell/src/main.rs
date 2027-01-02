@@ -30,7 +30,7 @@ use headland_shell::shell::{Event, Machine, Shell};
 use headland_shell::systemd;
 use headland_speech::alsa::{AlsaSound, SoundDevice};
 use headland_speech::espeak::Espeak;
-use headland_speech::{Health, Speaker, Trace, tones};
+use headland_speech::{Health, Signal, Speaker, Trace, tones};
 
 use console::Console;
 
@@ -61,7 +61,7 @@ fn main() {
     let settings = Settings::load(state.as_deref());
     let screen_at_startup = settings.screen_at_startup;
     let mut preferences = Preferences::new(settings, &device, SoundDevice::all);
-    if preferences.is_device_chosen() && saved.did_hang(preferences.device()) {
+    if !preferences.is_usual(preferences.device()) && saved.did_hang(preferences.device()) {
         preferences.drop_device();
     }
     let volume = preferences.now().volume;
@@ -70,11 +70,15 @@ fn main() {
         Failure::Again => tones::speech_still_fails(volume),
     };
     // A voice that ends the shell must not do so before the person knows.
-    let told_first = saved.begin_voice().map(sound_of);
+    let told_first = saved.begin_voice().map(|failure| Signal {
+        sound: sound_of(failure),
+        when_heard: Box::new(saved.failure_was_heard(true)),
+    });
     let wait = told_first
         .as_ref()
-        .map(|sound| tones::length(sound) + Duration::from_millis(200));
+        .map(|signal| tones::length(&signal.sound) + Duration::from_millis(200));
     let failure = saved.voice_failure();
+    let failure_was_heard = saved.failure_was_heard(false);
     let sound_events = events.clone();
     let speaker = Speaker::start(
         vec![Box::new(move || {
@@ -83,8 +87,11 @@ fn main() {
         })],
         AlsaSound::new,
         preferences.devices(),
-        move || told_first.unwrap_or_else(|| tones::start(volume)),
-        move || sound_of(failure()),
+        move || told_first.unwrap_or_else(|| tones::start(volume).into()),
+        move || Signal {
+            sound: sound_of(failure()),
+            when_heard: Box::new(failure_was_heard.clone()),
+        },
         open_trace(),
         move |returned| {
             let _ = sound_events.send(Event::SoundReturned(returned));

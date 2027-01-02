@@ -23,6 +23,7 @@ const USUAL: &str = FakeSound::USUAL;
 const OTHER: &str = FakeSound::OTHER;
 
 const ESCAPE: u16 = 1;
+const ONE: u16 = 2;
 const ENTER: u16 = 28;
 const CONTROL: u16 = 29;
 const SHIFT: u16 = 42;
@@ -32,6 +33,7 @@ const V: u16 = 47;
 const H: u16 = 35;
 const F1: u16 = 59;
 const F2: u16 = 60;
+const HOME: u16 = 102;
 const END: u16 = 107;
 const UP: u16 = 103;
 const DOWN: u16 = 108;
@@ -102,7 +104,7 @@ impl<'a> Rig<'a> {
             settings.heard_device = Some(USUAL.into());
         }
         let mut preferences = Preferences::new(settings, USUAL, devices);
-        if preferences.is_device_chosen() && saved.did_hang(preferences.device()) {
+        if !preferences.is_usual(preferences.device()) && saved.did_hang(preferences.device()) {
             preferences.drop_device();
         }
         let save_events = send.clone();
@@ -120,8 +122,8 @@ impl<'a> Rig<'a> {
                 }
             },
             preferences.devices(),
-            Vec::new,
-            Vec::new,
+            || Vec::new().into(),
+            || Vec::new().into(),
             Trace::to_file(&trace).unwrap(),
             move |returned| {
                 let _ = send.send(Event::SoundReturned(returned));
@@ -164,7 +166,11 @@ impl<'a> Rig<'a> {
     fn until(&self, what: &str, condition: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !condition(self) {
-            assert!(Instant::now() < deadline, "waited in vain: {what}");
+            assert!(
+                Instant::now() < deadline,
+                "waited in vain: {what}\nheard: {:#?}",
+                self.texts("finished")
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -809,8 +815,8 @@ fn a_loss_does_not_hinder_a_person_who_goes_through_a_list() {
         rig.press(DOWN);
         assert_eq!(rig.shell.speaker().health(), Health::Working);
     }
-    rig.press(END);
-    rig.hears("Shut down, 4 of 4");
+    rig.press(HOME);
+    rig.hears("Notes, 1 of 4");
     assert_eq!(rig.texts("failed").len(), 1);
 }
 
@@ -941,6 +947,29 @@ fn a_change_nobody_confirms_goes_away_by_itself() {
 }
 
 #[test]
+fn a_change_goes_away_by_itself_in_help_too() {
+    const BACK: &str = "No key was pressed. Back to 50 percent.";
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.change_setting(1);
+    rig.press(LEFT);
+    // Keyboard help.
+    press_all(&mut rig, &[INSERT, ONE]);
+    rig.after(11);
+    rig.hears(BACK);
+    press_all(&mut rig, &[INSERT, ONE]);
+
+    rig.press(ENTER);
+    rig.press(LEFT);
+    rig.hears("45 percent");
+    rig.press(F1);
+    rig.press(F1);
+    rig.hears("Help. Find a command, 1 of 5.");
+    rig.after(11);
+    rig.hears(BACK);
+}
+
+#[test]
 fn what_is_kept_is_there_after_a_restart() {
     let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
@@ -993,7 +1022,6 @@ fn a_sound_device_that_does_not_play_is_left_again() {
     rig.change_setting(5);
     rig.press(LEFT);
     rig.change_device(USUAL);
-    rig.change_device(USUAL);
     rig.hears("That sound device does not play. Back to Speakers or headphones.");
     rig.press(DOWN);
     rig.hears("Screen at startup, on, 7 of 7");
@@ -1021,6 +1049,110 @@ fn says_so_if_the_chosen_sound_device_is_gone() {
     rig.hears(&format!(
         "Headland restarted. {WORDS} Launcher, list. Notes, 1 of 4."
     ));
+}
+
+#[test]
+fn the_question_about_a_device_is_said_on_that_device() {
+    let folder = TempFolder::new();
+    let missing = FakeSound::MISSING;
+    std::fs::write(folder.join("settings"), format!("sound_device={missing}")).unwrap();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.change_device(USUAL);
+    rig.press(ENTER);
+    rig.hears(
+        "Notes. This is not built yet. Press Escape to go back. \
+         Your sound device does not play. This is another one.",
+    );
+    assert!(
+        rig.returns
+            .recv_timeout(Duration::from_millis(100))
+            .is_err()
+    );
+    drop(rig);
+
+    // Here it is the right one, but the question was lost.
+    let folder = TempFolder::new();
+    std::fs::write(folder.join("settings"), "").unwrap();
+    let mut rig = Rig::start(&folder, Device::RunsDryAfter(20), true);
+    rig.until("loss", |rig| rig.texts("failed").len() == 1);
+    rig.sound.set(Device::Playing);
+    rig.settle();
+    rig.hears(&format!(
+        "{HERE} If you hear these words clearly, press Enter."
+    ));
+    rig.press(ENTER);
+    rig.saved_settings(&format!("heard_device={USUAL}\n"));
+}
+
+#[test]
+fn a_stop_drops_words_that_wait_for_a_device() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.change_setting(5);
+    rig.hears("Sound device, Speakers or headphones. Enter to keep. Escape to cancel.");
+    rig.press(RIGHT);
+    rig.take(settings_saved(false));
+    rig.press(CONTROL);
+    rig.change_device(OTHER);
+    rig.hears(NOT_SAVED);
+    let count = rig.texts("queued").len();
+    rig.press(RIGHT);
+    rig.press(CONTROL);
+    rig.press(LEFT);
+    rig.press(CONTROL);
+    rig.change_device(OTHER);
+    rig.settle();
+    assert_eq!(rig.texts("queued").len(), count);
+    // Nobody has to guess how this ends.
+    rig.after(11);
+    rig.change_device(USUAL);
+    rig.hears("No key was pressed. Back to Speakers or headphones.");
+}
+
+#[test]
+fn what_happens_meanwhile_does_not_replace_the_words_for_a_new_device() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.change_setting(5);
+    rig.press(RIGHT);
+    rig.take(screen_off(true));
+    rig.change_device(OTHER);
+    rig.hears("Screen. If you hear these words clearly, press Enter. Screen off.");
+}
+
+#[test]
+fn nobody_is_left_silent_while_any_device_plays() {
+    let folder = TempFolder::new();
+    let missing = FakeSound::MISSING;
+    std::fs::write(folder.join("settings"), format!("sound_device={missing}")).unwrap();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.change_device(USUAL);
+    let other = "Your sound device does not play. This is another one.";
+    rig.hears(&format!("{other} {HERE}"));
+    // What does not play is never the one to go back to.
+    rig.change_setting(5);
+    let returned = rig.lose_sound();
+    rig.take(returned);
+    rig.hears("Settings, list, opened from Launcher. Sound device, Jabra Link 380, 6 of 7.");
+    rig.press(LEFT);
+    rig.change_device(OTHER);
+    rig.after(11);
+    rig.change_device(USUAL);
+    rig.hears("No key was pressed. Back to Speakers or headphones.");
+
+    rig.press(ENTER);
+    rig.press(LEFT);
+    rig.change_device(OTHER);
+    rig.press(ENTER);
+    rig.hears("Kept. Screen.");
+    rig.sound.unplug(OTHER);
+    rig.change_device(USUAL);
+    let here = "Settings, list, opened from Launcher. Sound device, Screen, 6 of 7.";
+    rig.hears(&format!("{other} {here}"));
+    // Nor is this one the end of it.
+    rig.sound.unplug(USUAL);
+    rig.change_device(OTHER);
+    rig.hears(here);
 }
 
 #[test]
@@ -1150,6 +1282,31 @@ fn a_message_waits_for_a_person_at_another_console() {
     assert_eq!(rig.texts("queued").last().unwrap(), WAY_BACK);
     rig.take(Event::Returned);
     rig.hears(&format!("{NOT_SAVED} {SCREEN_ON} {HERE}"));
+}
+
+#[test]
+fn a_message_is_not_lost_on_the_way_to_another_console() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    let hold = rig.sound.hold_words(1);
+    rig.take(settings_saved(false));
+    hold.wait();
+    // The keys cut it off.
+    rig.go_to_console_2();
+    drop(hold);
+    rig.hears(&format!("{WAY_BACK} {NOT_SAVED}"));
+    rig.take(Event::Returned);
+    rig.hears(HERE);
+
+    // This one comes before the other console is there, or it never is.
+    for code in [CONTROL, ALT, F2] {
+        rig.take(Event::Key { code, down: true });
+    }
+    rig.take(screen_off(false));
+    rig.hears(SCREEN_ON);
+    rig.after(2);
+    rig.hears("Text console 2 did not open. Launcher. Notes, 1 of 4.");
 }
 
 #[test]

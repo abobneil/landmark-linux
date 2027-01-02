@@ -12,8 +12,9 @@
 //! the shell says where the person is.
 //!
 //! The person can choose the device, and a choice can be wrong: unplugged, or
-//! in use by something else. If the wanted device does not play for 3 seconds,
-//! the thread tries the safe one, and then each of them in turn until one does.
+//! in use by something else. So the shell names others too. If a device does not
+//! play for 3 seconds, the thread tries the next one, round and round until one
+//! does.
 //!
 //! Each voice works on a thread of its own, see worker.rs. There can be several,
 //! the preferred one first. The first that is ready speaks. One that fails is
@@ -72,30 +73,41 @@ const LOOK_UP: Duration = Duration::from_millis(5);
 /// How long to wait before trying a device again.
 const RETRY: Duration = Duration::from_millis(20);
 
-/// How long the wanted device may not play before the safe one is tried. Less
-/// than it takes the watchdog, and more than a sound card needs to appear.
+/// How long a device may not play before the next one is tried. Less than it
+/// takes the watchdog, and more than a sound card needs to appear.
 const SEARCH: Duration = Duration::from_secs(3);
 
-/// The names of the device to play on, and of the one to use if that does not
-/// play. They can be the same.
+/// Words can be heard again after they could not.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Devices {
-    pub wanted: String,
-    pub safe: String,
+pub struct Returned {
+    /// Of the sound device.
+    pub(crate) generation: u64,
+    /// The device that plays. Not always the one that was asked for.
+    pub device: String,
+    /// How often a device had been asked for.
+    pub(crate) choice: u64,
 }
 
-/// Words can be heard again after they could not.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Returned {
-    /// For `Speaker::returned`.
-    pub generation: u64,
-    /// Whether this is the safe device, because the wanted one does not play.
-    pub on_safe_device: bool,
+/// A sound that tells the person something without words.
+pub struct Signal {
+    pub sound: Vec<i16>,
+    /// Called once the device has played it to the end, and not if it was cut
+    /// short. After a loss it begins again.
+    pub when_heard: Box<dyn FnOnce() + Send>,
+}
+
+impl From<Vec<i16>> for Signal {
+    fn from(sound: Vec<i16>) -> Self {
+        Self {
+            sound,
+            when_heard: Box::new(|| {}),
+        }
+    }
 }
 
 enum Message {
     Say(Job),
-    Use(Devices),
+    Use(Vec<String>),
 }
 
 struct Job {
@@ -126,6 +138,8 @@ pub struct Speaker {
     shared: Arc<Shared>,
     last_id: u64,
     generation: u64,
+    /// How often a device was asked for.
+    choice: u64,
     /// Of the last words.
     volume: u32,
 }
@@ -151,18 +165,21 @@ impl Speaker {
     /// plays it, while the voices load on threads of their own. The first `stop`
     /// cuts the first sound short. The preferred voice comes first.
     ///
+    /// `devices` has the names of those to play on. The first is the one to use,
+    /// and the others are for when it does not play.
+    ///
     /// `failure_sound` is called if no voice is left, once its sound can be
     /// played. Nothing cuts that sound short.
     ///
     /// `on_return` is called each time a device that was lost plays again, and
-    /// when the voice made no sound of some words. Pass its generation to
+    /// when the voice made no sound of some words. Pass the answer to
     /// `returned`, or nothing more will be heard, and say something.
     pub fn start<S: Sound>(
         voices: Vec<LoadVoice>,
         open_sound: impl FnOnce(&str) -> S + Send + 'static,
-        devices: Devices,
-        first_sound: impl FnOnce() -> Vec<i16> + Send + 'static,
-        failure_sound: impl Fn() -> Vec<i16> + Send + 'static,
+        devices: Vec<String>,
+        first_sound: impl FnOnce() -> Signal + Send + 'static,
+        failure_sound: impl Fn() -> Signal + Send + 'static,
         trace: Trace,
         on_return: impl FnMut(Returned) + Send + 'static,
     ) -> Self {
@@ -183,20 +200,20 @@ impl Speaker {
             .name("speech".into())
             .spawn(move || {
                 let voices = voices.into_iter().map(Worker::start).collect();
-                let sound = open_sound(&devices.wanted);
+                let sound = open_sound(&devices[0]);
                 let mut player = Player {
-                    output: Output::new(sound, for_player.device.clone(), on_return),
+                    output: Output::new(sound, &devices[0], for_player.device.clone(), on_return),
                     voices,
                     failures: 0,
                     devices,
-                    on_safe_device: false,
+                    device: 0,
                     last_played: Instant::now(),
                     shared: for_player,
                     inbox,
                     queue: VecDeque::new(),
                     ahead: Ahead::new(),
                 };
-                player.run(&first_sound(), &failure_sound, last_id);
+                player.run(first_sound(), &failure_sound, last_id);
             })
             .expect("no thread for speech");
         Self {
@@ -204,6 +221,7 @@ impl Speaker {
             shared,
             last_id,
             generation: 0,
+            choice: 0,
             volume: Manner::default().volume,
         }
     }
@@ -233,16 +251,20 @@ impl Speaker {
         progress
     }
 
-    /// Plays on another device from now on. What is said before `on_return` is
-    /// called is lost.
-    pub fn use_devices(&self, devices: Devices) {
+    /// Goes to the first of these devices, as in `start`. What is said before
+    /// `on_return` is called is lost.
+    pub fn use_devices(&mut self, devices: Vec<String>) {
+        self.choice += 1;
         let _ = self.messages.send(Message::Use(devices));
     }
 
     /// The caller knows that a lost device is back. What it says from now on
-    /// can be heard.
-    pub fn returned(&mut self, generation: u64) {
-        self.generation = generation;
+    /// can be heard. Not so if the answer is no: then another device was asked
+    /// for since, and `on_return` is called again for that one.
+    #[must_use]
+    pub fn returned(&mut self, returned: &Returned) -> bool {
+        self.generation = returned.generation;
+        returned.choice == self.choice
     }
 
     /// Makes a short sound that says: the key was heard, and the answer takes
@@ -306,9 +328,9 @@ struct Player<S, F> {
     voices: Vec<Worker>,
     /// How many announcements have failed in a row.
     failures: u32,
-    devices: Devices,
+    devices: Vec<String>,
     /// Which of them is in use.
-    on_safe_device: bool,
+    device: usize,
     last_played: Instant,
     shared: Arc<Shared>,
     inbox: Receiver<Message>,
@@ -318,9 +340,22 @@ struct Player<S, F> {
 
 impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
     /// `before` is the id of the last utterance before the first one.
-    fn run(&mut self, first_sound: &[i16], failure_sound: &dyn Fn() -> Vec<i16>, before: u64) {
-        let mut first_sound = first_sound.chunks(PIECE);
+    fn run(&mut self, first: Signal, failure_sound: &dyn Fn() -> Signal, before: u64) {
+        let mut first_sound = first.sound.chunks(PIECE);
+        let mut when_heard = Some(first.when_heard);
+        let mut first_end = None;
+        let mut generation = self.output.generation();
         loop {
+            if when_heard.is_some() && generation != self.output.generation() {
+                generation = self.output.generation();
+                first_sound = first.sound.chunks(PIECE);
+                first_end = None;
+            }
+            if first_end.is_some_and(|end| self.output.played() > end)
+                && let Some(when_heard) = when_heard.take()
+            {
+                when_heard();
+            }
             let voice = self.voices.iter().position(Worker::is_ready);
             self.shared
                 .has_voice
@@ -334,7 +369,8 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
                             && let Some(piece) = self.next_piece()
                             && self.output.idle(&piece).is_ok()
                         {}
-                        self.change_device(false);
+                        self.output.was_chosen();
+                        self.change_device(0);
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return,
@@ -343,13 +379,18 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
             self.drop_what_nobody_will_hear();
             if first_sound.len() > 0 && self.shared.stopped_up_to.load(Ordering::Acquire) > before {
                 first_sound = [].chunks(PIECE);
+                when_heard = None;
                 self.output.fade_out();
             }
             let played = if !self.output.is_ready() {
                 *self.shared.working.lock().unwrap() = None;
                 self.output.idle(&[0; PIECE])
             } else if let Some(piece) = first_sound.next() {
-                self.output.play(piece)
+                let played = self.output.play(piece);
+                if first_sound.len() == 0 {
+                    first_end = Some(self.output.given());
+                }
+                played
             } else if !self.is_any_voice_left() {
                 self.report_failure(failure_sound)
             } else if let Some(voice) = voice
@@ -370,18 +411,16 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
                 self.last_played = Instant::now();
                 continue;
             }
-            if self.devices.wanted != self.devices.safe && self.last_played.elapsed() > SEARCH {
-                self.change_device(!self.on_safe_device);
+            if self.devices.len() > 1 && self.last_played.elapsed() > SEARCH {
+                self.change_device((self.device + 1) % self.devices.len());
             }
             thread::sleep(RETRY);
         }
     }
 
-    fn change_device(&mut self, to_safe_one: bool) {
-        let Devices { wanted, safe } = &self.devices;
-        self.output
-            .change(if to_safe_one { safe } else { wanted }, to_safe_one);
-        self.on_safe_device = to_safe_one;
+    fn change_device(&mut self, device: usize) {
+        self.output.change(&self.devices[device]);
+        self.device = device;
         self.last_played = Instant::now();
     }
 
@@ -422,16 +461,18 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
 
     /// Plays a sound that needs no voice to its end. If the device is lost
     /// meanwhile, the next call begins again.
-    fn report_failure(&mut self, sound: &dyn Fn() -> Vec<i16>) -> Result<(), NoSound> {
+    fn report_failure(&mut self, signal: &dyn Fn() -> Signal) -> Result<(), NoSound> {
         if !self.shared.broken.load(Ordering::Acquire) {
             self.output.fade_out();
-            for piece in sound().chunks(PIECE) {
+            let Signal { sound, when_heard } = signal();
+            for piece in sound.chunks(PIECE) {
                 self.output.play(piece)?;
             }
             let end = self.output.given();
             while self.output.played() <= end {
                 self.output.play(&[0; PIECE])?;
             }
+            when_heard();
             self.shared.broken.store(true, Ordering::Release);
         }
         self.output.idle(&[0; PIECE])
@@ -632,6 +673,8 @@ mod tests {
         sound: FakeSound,
         folder: TempFolder,
         returns: Arc<Mutex<Vec<Returned>>>,
+        /// How often a signal was heard to the end.
+        told: Arc<AtomicU64>,
     }
 
     impl Rig {
@@ -651,6 +694,17 @@ mod tests {
             let folder = TempFolder::new();
             let returns = Arc::new(Mutex::new(Vec::new()));
             let all = returns.clone();
+            let told = Arc::new(AtomicU64::new(0));
+            let signal = |sound: Vec<i16>| {
+                let told = told.clone();
+                move || Signal {
+                    sound: sound.clone(),
+                    when_heard: Box::new({
+                        let told = told.clone();
+                        move || _ = told.fetch_add(1, Ordering::SeqCst)
+                    }),
+                }
+            };
             let speaker = Speaker::start(
                 voices,
                 {
@@ -661,12 +715,9 @@ mod tests {
                         sound
                     }
                 },
-                Devices {
-                    wanted: FakeSound::USUAL.into(),
-                    safe: FakeSound::USUAL.into(),
-                },
-                || first_sound,
-                || vec![FAILURE; PIECE * 30],
+                vec![FakeSound::USUAL.into()],
+                signal(first_sound),
+                signal(vec![FAILURE; PIECE * 30]),
                 Trace::to_file(&folder.join("trace")).unwrap(),
                 move |returned| all.lock().unwrap().push(returned),
             );
@@ -675,12 +726,24 @@ mod tests {
                 sound,
                 folder,
                 returns,
+                told,
             }
         }
 
         /// How often words could be heard again.
         fn returns(&self) -> usize {
             self.returns.lock().unwrap().len()
+        }
+
+        /// What the shell does then.
+        fn hear_of_return(&mut self) {
+            let returned = self.returns.lock().unwrap().last().unwrap().clone();
+            assert!(self.speaker.returned(&returned));
+        }
+
+        fn use_devices(&mut self, devices: &[&str]) {
+            let devices = devices.iter().map(ToString::to_string).collect();
+            self.speaker.use_devices(devices);
         }
 
         /// The trace as "event id", in order.
@@ -839,6 +902,27 @@ mod tests {
     }
 
     #[test]
+    fn a_signal_was_heard_only_once_it_was_played_to_the_end() {
+        let sound = || vec![FAILURE; PIECE * 30];
+        let broken: LoadVoice = Box::new(|| Err("the fake voice is damaged".into()));
+        for (first, voice, is_over) in [
+            (sound(), FakeVoice::load(), Health::Working),
+            (Vec::new(), broken, Health::Broken),
+        ] {
+            let device = FakeSound::new(Device::RunsDryAfter(10));
+            let rig = Rig::with_first_sound(device, vec![voice], first);
+            until("losses", || rig.returns() > 1);
+            assert_eq!(rig.told.load(Ordering::SeqCst), 0);
+            rig.sound.set(Device::Playing);
+            until("the end", || rig.told.load(Ordering::SeqCst) == 1);
+            let mut heard = rig.sound.heard_samples();
+            heard.retain(|sample| *sample == FAILURE);
+            assert!(heard.len() >= PIECE * 30);
+            until("health", || rig.speaker.health() == is_over);
+        }
+    }
+
+    #[test]
     fn the_sound_for_a_failure_waits_for_the_device_and_is_whole() {
         let broken: LoadVoice = Box::new(|| Err("the fake voice is damaged".into()));
         let rig = Rig::with_voices(Device::Absent, vec![broken]);
@@ -957,7 +1041,7 @@ mod tests {
             let round = rig.returns();
             rig.speaker.say("abc", Manner::default());
             until("return", || rig.returns() > round);
-            rig.speaker.returned(round as u64 + 1);
+            rig.hear_of_return();
         }
         rig.sound.set(Device::Playing);
     }
@@ -979,7 +1063,7 @@ mod tests {
         until("no device", || rig.speaker.health() == Health::NoDevice);
         rig.sound.set(Device::Playing);
         until("return", || rig.returns() == 9);
-        rig.speaker.returned(9);
+        rig.hear_of_return();
         assert_eq!(rig.speaker.health(), Health::Working);
         fail(&mut rig, 1);
         assert_eq!(rig.speaker.health(), Health::Broken);
@@ -1163,7 +1247,7 @@ mod tests {
             rig.speaker.wait(LONG);
             assert!(rig.has("failed 2") && !rig.has("started 2"));
 
-            rig.speaker.returned(1);
+            rig.hear_of_return();
             rig.speaker.say("c", Manner::default());
             rig.speaker.wait(LONG);
             assert!(rig.has("finished 3"), "{device:?}");
@@ -1179,37 +1263,41 @@ mod tests {
         rig.speaker.wait(LONG);
         // The one before answers the key at once.
         rig.speaker.sound_working();
-        rig.speaker.use_devices(Devices {
-            wanted: FakeSound::OTHER.into(),
-            safe: FakeSound::USUAL.into(),
-        });
+        rig.use_devices(&[FakeSound::OTHER, FakeSound::USUAL]);
         until("return", || rig.returns() == 1);
-        let returned = rig.returns.lock().unwrap()[0];
-        assert!(!returned.on_safe_device);
+        assert_eq!(rig.returns.lock().unwrap()[0].device, FakeSound::OTHER);
         assert_eq!(rig.sound.name(), FakeSound::OTHER);
         // Except for what was still in it, which is the end of the fading note.
         let note = tones::working(50).len();
         assert!(rig.sound.heard_samples().len() > note * 3 / 10);
-        rig.speaker.returned(returned.generation);
+        rig.hear_of_return();
         rig.speaker.say("b", Manner::default());
         rig.speaker.wait(LONG);
         assert_eq!(rig.sound.heard(), "ab");
     }
 
     #[test]
-    fn a_device_that_is_not_there_gives_way_to_the_safe_one() {
+    fn a_device_that_is_not_there_gives_way_to_the_next_one() {
         let mut rig = Rig::new(Device::Playing);
-        rig.speaker.use_devices(Devices {
-            wanted: FakeSound::MISSING.into(),
-            safe: FakeSound::USUAL.into(),
-        });
+        rig.use_devices(&[FakeSound::MISSING, "plughw:Gone,0", FakeSound::USUAL]);
         until("return", || rig.returns() == 1);
-        let returned = rig.returns.lock().unwrap()[0];
-        assert!(returned.on_safe_device);
-        rig.speaker.returned(returned.generation);
+        assert_eq!(rig.returns.lock().unwrap()[0].device, FakeSound::USUAL);
+        rig.hear_of_return();
         rig.speaker.say("a", Manner::default());
         rig.speaker.wait(LONG);
         assert_eq!(rig.sound.heard(), "a");
+    }
+
+    #[test]
+    fn a_device_that_plays_does_not_count_once_another_is_asked_for() {
+        let mut rig = Rig::new(Device::Playing);
+        rig.use_devices(&[FakeSound::OTHER]);
+        until("return", || rig.returns() == 1);
+        let late = rig.returns.lock().unwrap()[0].clone();
+        rig.use_devices(&[FakeSound::USUAL]);
+        assert!(!rig.speaker.returned(&late));
+        until("return", || rig.returns() == 2);
+        rig.hear_of_return();
     }
 
     #[test]

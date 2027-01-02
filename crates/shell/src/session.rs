@@ -259,7 +259,9 @@ impl Session {
         reaction
     }
 
-    /// Says what a key does, without doing it.
+    /// Says what a key does, without doing it. Only the key that brings speech
+    /// back does its work: a person who cannot hear does not know that they are
+    /// in keyboard help.
     fn learn(&mut self, press: &Press) -> String {
         const OFF: &str = "Keyboard help off";
         let action = commands::find(press, self.scope()).map(|(_, action)| action);
@@ -271,6 +273,10 @@ impl Session {
             return OFF.into();
         }
         let words = commands::describe(press, self.scope());
+        if action == Some(Action::RestoreSpeech) {
+            let restored = self.change_preferences().restore_speech();
+            return spoken::sentences(&[&words, &restored]);
+        }
         if is_escape {
             return spoken::sentences(&[&words, "Press it again to leave keyboard help"]);
         }
@@ -293,6 +299,9 @@ impl Session {
         }
         if let Some(screen) = self.screen {
             words = spoken::sentences(&[&words, screen]);
+        }
+        if self.asking {
+            words = spoken::sentences(&[&words, QUESTION]);
         }
         self.remember(words)
     }
@@ -424,6 +433,8 @@ impl Session {
             Action::CommandKey => "Hold Insert or Caps Lock, and press another key",
             // There are no words to stop any more.
             Action::Stop | Action::Pause => "Nothing is being said",
+            // It ended while the person was in Help.
+            _ if !command.is_in(self.scope()) => "You are not changing this value any more",
             action => return self.react(action),
         };
         Reaction::say(spoken::sentences(&[explanation, &self.arrival()]))
@@ -509,13 +520,18 @@ impl Session {
         self.remember(spoken::sentences(&["No key was pressed", &back]))
     }
 
-    /// The sound device that is being tried does not play.
-    pub fn device_failed(&mut self) -> String {
-        let back = self.change_preferences().cancel();
-        self.remember(spoken::sentences(&[
-            "That sound device does not play",
-            &back,
-        ]))
+    /// The speaker found sound on this device.
+    pub fn plays_on(&mut self, device: &str) {
+        self.change_preferences().go_to(device);
+        // The question is about the device that the person wants.
+        let is_that = self.preferences().device() == device;
+        self.asking &= is_that;
+    }
+
+    /// The sound device that is being tried does not play. This one does.
+    pub fn device_failed(&mut self, playing: &str) -> String {
+        let words = self.change_preferences().device_failed(playing);
+        self.remember(words)
     }
 
     /// The person went to another console in the middle of a change.

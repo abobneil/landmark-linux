@@ -368,8 +368,8 @@ fn another_sound_device_has_to_be_heard() {
         .press("right", &format!("Jabra Link 380. {QUESTION}"))
         .press("right", &format!("Speakers or headphones. {QUESTION}"))
         .press("right", &format!("Screen. {QUESTION}"));
-    assert_eq!(person.session.preferences().devices().wanted, OTHER);
-    assert_eq!(person.session.preferences().devices().safe, USUAL);
+    assert_eq!(person.session.preferences().sounding_device(), OTHER);
+    assert_eq!(person.session.preferences().devices(), [OTHER, USUAL]);
     person.press("enter", "Kept. Screen.").press(
         "insert+tab",
         "Settings, list, opened from Launcher. Sound device, Screen, 6 of 7.",
@@ -449,9 +449,9 @@ fn speech_can_be_brought_back_without_hearing_anything() {
     let mut person = Person::changing("Sound device", "Speakers or headphones");
     person.react("right");
     person.react("enter");
-    assert_eq!(person.session.preferences().devices().wanted, OTHER);
+    assert_eq!(person.session.preferences().sounding_device(), OTHER);
     person.press("insert+control+r", RESTORED);
-    assert_eq!(person.session.preferences().devices().wanted, USUAL);
+    assert_eq!(person.session.preferences().sounding_device(), USUAL);
 
     // Other settings stay as they are.
     let mut person = Person::changing("Punctuation", "some");
@@ -778,13 +778,15 @@ fn short_guides_name_the_keys_of_the_table() {
         .press("down", "If you hear nothing, 3 of 3")
         .press(
             "enter",
-            "If you hear nothing. If you have just changed a setting, wait 10 seconds without a \
-             key. The old value comes back by itself.",
+            "If you hear nothing. Wait 10 seconds without a key. If you were changing the speech \
+             rate, the speech volume, the pitch or the sound device in Settings, and did not keep \
+             the new value, the old one comes back by itself.",
         )
         .press(
             "down",
-            "Press Command Control R. This brings back the speech from before your last change. \
-             Press it again for the speech that Headland came with.",
+            "A value that you kept stays, and so does a change with Command Control Up or Command \
+             Control Down. Press Command Control R to bring back the speech from before your last \
+             change. Press it again for the speech that Headland came with.",
         )
         .press(
             "down",
@@ -908,6 +910,50 @@ fn a_failure_brings_the_person_back_to_the_same_place() {
         ("notes\nx\ny", &notes),
     ] {
         assert_eq!(after_failure(damaged), expected, "{damaged}");
+    }
+}
+
+/// In the middle of a change of the speech volume, from 50 percent.
+fn trying_a_volume() -> Person {
+    let mut person = Person::at_the_launcher();
+    for keys in ["down", "enter", "down", "enter"] {
+        person.react(keys);
+    }
+    person.press("left", "45 percent");
+    person
+}
+
+#[test]
+fn speech_can_be_restored_in_keyboard_help() {
+    let mut person = trying_a_volume();
+    person
+        .press("insert+1", LEARN)
+        .press("down", "Down. Not used here. In a list: Next item.");
+    let words = "Command Control R. Undo speech changes. Speech restored.";
+    assert_eq!(person.react("insert+control+r").say.as_deref(), Some(words));
+    assert_eq!(person.session.manner().volume, 50);
+    person
+        .press("down", "Down. Next item.")
+        .press("insert+1", "Keyboard help off")
+        .press("insert+x", "Keyboard help off");
+}
+
+#[test]
+fn a_change_that_ended_in_help_cannot_be_kept() {
+    for (row, name) in ["Lower", "Higher", "Keep", "Go back"].iter().enumerate() {
+        let mut person = trying_a_volume();
+        for keys in ["f1", "f1", "down", "down", "enter"] {
+            person.react(keys);
+        }
+        (0..row).for_each(|_| _ = person.react("down"));
+        let words = person.session.last_words();
+        assert!(words.contains(name), "{words}");
+        person.session.give_up_change();
+        person.press(
+            "enter",
+            "You are not changing this value any more. Settings. \
+             Speech volume, 50 percent, 2 of 7.",
+        );
     }
 }
 
