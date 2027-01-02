@@ -43,7 +43,7 @@ def percentile(values, percent):
 
 
 def measure(target, keyboard, settings):
-    device = target.audio_device()
+    device = target.audio_device
     target.root(f"systemctl stop {target.service}")  # the probe needs the sound device
     recorder = clock = process = None
     events, sent = [], []

@@ -7,7 +7,7 @@
 //! - `HEADLAND_SPEECH_TRACE`: a file to record every utterance and key in.
 //! - `HEADLAND_CAPTIONS`: "always" starts with captions on, for development.
 //! - `RUNTIME_DIRECTORY`: from systemd. Remembers the place after a failure.
-//! - `STATE_DIRECTORY`: from systemd. Has the file with the person's settings.
+//! - `STATE_DIRECTORY`: from the unit file. Has the file with the person's settings.
 
 mod console;
 mod display;

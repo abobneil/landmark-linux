@@ -89,6 +89,7 @@ rm -r "$files"
 systemctl daemon-reload
 systemd-sysusers headland.conf
 own_account || { echo "The account for the shell is not as it should be." >&2; exit 1; }
+install -d -o headland -g headland -m 700 /var/lib/headland
 sysctl -q -p /usr/lib/sysctl.d/90-headland.conf
 # Nobody should lose the login on the first console to a shell that is silent.
 give_up() {

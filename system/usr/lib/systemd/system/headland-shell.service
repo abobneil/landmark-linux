@@ -6,6 +6,7 @@ DefaultDependencies=no
 After=systemd-sysusers.service systemd-udev-trigger.service
 Conflicts=shutdown.target
 Before=shutdown.target
+WantsMountsFor=/var/lib/headland
 # Never give up on bringing speech back.
 StartLimitIntervalSec=0
 
@@ -18,9 +19,11 @@ EnvironmentFile=-/etc/headland/shell.env
 RuntimeDirectory=headland
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
-# The settings of the person.
-StateDirectory=headland
-StateDirectoryMode=0700
+# The settings of the person. Not with StateDirectory=, because then the shell
+# would not start at all if the folder is missing and the disk cannot be written.
+# Without the folder it speaks with the usual settings.
+Environment=STATE_DIRECTORY=/var/lib/headland
+ReadWritePaths=-/var/lib/headland
 
 Restart=always
 RestartSec=100ms

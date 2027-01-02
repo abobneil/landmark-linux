@@ -28,7 +28,7 @@ People who are not technical, people who have recently lost their sight and peop
 
 ## What it does not do yet
 
-- There is nothing to download. So far a first speaking shell starts on a test computer, with a launcher and no apps.
+- There is nothing to download. So far a first speaking shell starts on a test computer, with a launcher, settings and help, and no apps.
 - Speech comes first. Braille output is part of the design, but Headland will not claim braille works until a braille user has tested it.
 - Magnification and other low-vision features are not part of the first release.
 - No computer's firmware speaks today, so installing Headland needs a sighted person once, to change firmware settings.
