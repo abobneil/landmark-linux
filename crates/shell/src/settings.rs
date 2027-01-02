@@ -141,18 +141,12 @@ impl Settings {
         let Some(folder) = folder else {
             return Self::default();
         };
-        let mut bytes = Vec::new();
-        // Without waiting, in case it is something else than a file.
-        let read = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK)
-            .open(folder.join(FILE))
-            .and_then(|file| file.take(LARGEST).read_to_end(&mut bytes));
-        match read {
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => eprintln!("cannot read the settings: {error}"),
-        }
+        let bytes = read(&folder.join(FILE)).unwrap_or_else(|error| {
+            if error.kind() != io::ErrorKind::NotFound {
+                eprintln!("cannot read the settings: {error}");
+            }
+            Vec::new()
+        });
         Self::parse(&bytes)
     }
 
@@ -242,6 +236,18 @@ pub fn word<T: Copy + PartialEq>(all: &[(T, &'static str)], value: T) -> &'stati
     all.iter()
         .find(|(one, _)| *one == value)
         .map_or("", |(_, word)| word)
+}
+
+/// Reads a small file, without waiting in case it is something else than a file.
+pub fn read(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?
+        .take(LARGEST)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Writes the settings on a thread of its own, because a disk can take long.

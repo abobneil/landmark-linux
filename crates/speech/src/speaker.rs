@@ -88,6 +88,23 @@ pub struct Returned {
     pub(crate) choice: u64,
 }
 
+/// A sound that tells the person something without words.
+pub struct Signal {
+    pub sound: Vec<i16>,
+    /// Called once the device has played it to the end, and not if it was cut
+    /// short. After a loss it begins again.
+    pub when_heard: Box<dyn FnOnce() + Send>,
+}
+
+impl From<Vec<i16>> for Signal {
+    fn from(sound: Vec<i16>) -> Self {
+        Self {
+            sound,
+            when_heard: Box::new(|| {}),
+        }
+    }
+}
+
 enum Message {
     Say(Job),
     Use(Vec<String>),
@@ -161,8 +178,8 @@ impl Speaker {
         voices: Vec<LoadVoice>,
         open_sound: impl FnOnce(&str) -> S + Send + 'static,
         devices: Vec<String>,
-        first_sound: impl FnOnce() -> Vec<i16> + Send + 'static,
-        failure_sound: impl Fn() -> Vec<i16> + Send + 'static,
+        first_sound: impl FnOnce() -> Signal + Send + 'static,
+        failure_sound: impl Fn() -> Signal + Send + 'static,
         trace: Trace,
         on_return: impl FnMut(Returned) + Send + 'static,
     ) -> Self {
@@ -196,7 +213,7 @@ impl Speaker {
                     queue: VecDeque::new(),
                     ahead: Ahead::new(),
                 };
-                player.run(&first_sound(), &failure_sound, last_id);
+                player.run(first_sound(), &failure_sound, last_id);
             })
             .expect("no thread for speech");
         Self {
@@ -323,9 +340,22 @@ struct Player<S, F> {
 
 impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
     /// `before` is the id of the last utterance before the first one.
-    fn run(&mut self, first_sound: &[i16], failure_sound: &dyn Fn() -> Vec<i16>, before: u64) {
-        let mut first_sound = first_sound.chunks(PIECE);
+    fn run(&mut self, first: Signal, failure_sound: &dyn Fn() -> Signal, before: u64) {
+        let mut first_sound = first.sound.chunks(PIECE);
+        let mut when_heard = Some(first.when_heard);
+        let mut first_end = None;
+        let mut generation = self.output.generation();
         loop {
+            if when_heard.is_some() && generation != self.output.generation() {
+                generation = self.output.generation();
+                first_sound = first.sound.chunks(PIECE);
+                first_end = None;
+            }
+            if first_end.is_some_and(|end| self.output.played() > end)
+                && let Some(when_heard) = when_heard.take()
+            {
+                when_heard();
+            }
             let voice = self.voices.iter().position(Worker::is_ready);
             self.shared
                 .has_voice
@@ -349,13 +379,18 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
             self.drop_what_nobody_will_hear();
             if first_sound.len() > 0 && self.shared.stopped_up_to.load(Ordering::Acquire) > before {
                 first_sound = [].chunks(PIECE);
+                when_heard = None;
                 self.output.fade_out();
             }
             let played = if !self.output.is_ready() {
                 *self.shared.working.lock().unwrap() = None;
                 self.output.idle(&[0; PIECE])
             } else if let Some(piece) = first_sound.next() {
-                self.output.play(piece)
+                let played = self.output.play(piece);
+                if first_sound.len() == 0 {
+                    first_end = Some(self.output.given());
+                }
+                played
             } else if !self.is_any_voice_left() {
                 self.report_failure(failure_sound)
             } else if let Some(voice) = voice
@@ -426,16 +461,18 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
 
     /// Plays a sound that needs no voice to its end. If the device is lost
     /// meanwhile, the next call begins again.
-    fn report_failure(&mut self, sound: &dyn Fn() -> Vec<i16>) -> Result<(), NoSound> {
+    fn report_failure(&mut self, signal: &dyn Fn() -> Signal) -> Result<(), NoSound> {
         if !self.shared.broken.load(Ordering::Acquire) {
             self.output.fade_out();
-            for piece in sound().chunks(PIECE) {
+            let Signal { sound, when_heard } = signal();
+            for piece in sound.chunks(PIECE) {
                 self.output.play(piece)?;
             }
             let end = self.output.given();
             while self.output.played() <= end {
                 self.output.play(&[0; PIECE])?;
             }
+            when_heard();
             self.shared.broken.store(true, Ordering::Release);
         }
         self.output.idle(&[0; PIECE])
@@ -636,6 +673,8 @@ mod tests {
         sound: FakeSound,
         folder: TempFolder,
         returns: Arc<Mutex<Vec<Returned>>>,
+        /// How often a signal was heard to the end.
+        told: Arc<AtomicU64>,
     }
 
     impl Rig {
@@ -655,6 +694,17 @@ mod tests {
             let folder = TempFolder::new();
             let returns = Arc::new(Mutex::new(Vec::new()));
             let all = returns.clone();
+            let told = Arc::new(AtomicU64::new(0));
+            let signal = |sound: Vec<i16>| {
+                let told = told.clone();
+                move || Signal {
+                    sound: sound.clone(),
+                    when_heard: Box::new({
+                        let told = told.clone();
+                        move || _ = told.fetch_add(1, Ordering::SeqCst)
+                    }),
+                }
+            };
             let speaker = Speaker::start(
                 voices,
                 {
@@ -666,8 +716,8 @@ mod tests {
                     }
                 },
                 vec![FakeSound::USUAL.into()],
-                || first_sound,
-                || vec![FAILURE; PIECE * 30],
+                signal(first_sound),
+                signal(vec![FAILURE; PIECE * 30]),
                 Trace::to_file(&folder.join("trace")).unwrap(),
                 move |returned| all.lock().unwrap().push(returned),
             );
@@ -676,6 +726,7 @@ mod tests {
                 sound,
                 folder,
                 returns,
+                told,
             }
         }
 
@@ -848,6 +899,27 @@ mod tests {
         });
         assert_eq!(rig.speaker.health(), Health::NoAnswer);
         rig.hears_of_the_failure();
+    }
+
+    #[test]
+    fn a_signal_was_heard_only_once_it_was_played_to_the_end() {
+        let sound = || vec![FAILURE; PIECE * 30];
+        let broken: LoadVoice = Box::new(|| Err("the fake voice is damaged".into()));
+        for (first, voice, is_over) in [
+            (sound(), FakeVoice::load(), Health::Working),
+            (Vec::new(), broken, Health::Broken),
+        ] {
+            let device = FakeSound::new(Device::RunsDryAfter(10));
+            let rig = Rig::with_first_sound(device, vec![voice], first);
+            until("losses", || rig.returns() > 1);
+            assert_eq!(rig.told.load(Ordering::SeqCst), 0);
+            rig.sound.set(Device::Playing);
+            until("the end", || rig.told.load(Ordering::SeqCst) == 1);
+            let mut heard = rig.sound.heard_samples();
+            heard.retain(|sample| *sample == FAILURE);
+            assert!(heard.len() >= PIECE * 30);
+            until("health", || rig.speaker.health() == is_over);
+        }
     }
 
     #[test]

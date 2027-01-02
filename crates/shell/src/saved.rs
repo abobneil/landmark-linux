@@ -3,7 +3,12 @@
 //! The files are in memory, so they are gone once the computer is off. systemd's
 //! after-shell script removes them when the shell ends as planned.
 
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+
+use crate::settings;
 
 /// Why the shell is starting.
 #[derive(Debug, PartialEq, Eq)]
@@ -44,6 +49,29 @@ pub enum Failure {
     Again,
 }
 
+fn failure_after(note: &str) -> Failure {
+    if note.starts_with(SAID) {
+        Failure::Again
+    } else {
+        Failure::First
+    }
+}
+
+fn read(path: &Path) -> Option<String> {
+    String::from_utf8(settings::read(path).ok()?).ok()
+}
+
+/// Without waiting, in case it is something else than a file.
+fn write(path: &Path, text: &str) -> io::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?
+        .write_all(text.as_bytes())
+}
+
 impl Saved {
     /// `folder` is where the file goes. Without one nothing is remembered.
     pub fn new(folder: Option<&Path>) -> Self {
@@ -63,32 +91,29 @@ impl Saved {
     pub fn begin_voice(&mut self) -> Option<Failure> {
         let path = self.voice_note()?;
         self.voice_note = true;
-        let note = std::fs::read_to_string(&path).unwrap_or_default();
-        let before = if note.starts_with(SAID) {
-            Failure::Again
-        } else {
-            Failure::First
-        };
-        let ended_silently = note.ends_with(TRYING);
-        let said = ended_silently || before == Failure::Again;
-        let _ = std::fs::write(path, format!("{}{TRYING}", if said { SAID } else { "" }));
-        ended_silently.then_some(before)
+        let note = read(&path).unwrap_or_default();
+        let said = if note.starts_with(SAID) { SAID } else { "" };
+        let _ = write(&path, &format!("{said}{TRYING}"));
+        note.ends_with(TRYING).then(|| failure_after(&note))
     }
 
-    /// To be called when this run has no voice left and is about to say so.
-    /// Answers how.
+    /// How to say that this run has no voice left.
     pub fn voice_failure(&self) -> impl Fn() -> Failure + Send + 'static {
         let path = self.voice_note();
         move || {
-            let Some(path) = &path else {
-                return Failure::First;
-            };
-            let note = std::fs::read_to_string(path).unwrap_or_default();
-            let _ = std::fs::write(path, SAID);
-            if note.starts_with(SAID) {
-                Failure::Again
-            } else {
-                Failure::First
+            let note = path.as_ref().and_then(|path| read(path));
+            failure_after(&note.unwrap_or_default())
+        }
+    }
+
+    /// To be called once the person has heard of the failure. `goes_on` is
+    /// whether this run still tries its voice.
+    pub fn failure_was_heard(&self, goes_on: bool) -> impl Fn() + Clone + Send + 'static {
+        let path = self.voice_note();
+        move || {
+            if let Some(path) = &path {
+                let trying = if goes_on { TRYING } else { "" };
+                let _ = write(path, &format!("{SAID}{trying}"));
             }
         }
     }
@@ -112,7 +137,7 @@ impl Saved {
     pub fn begin_device(&mut self, name: &str) {
         self.device = Some(name.into());
         if let Some(path) = self.device_note() {
-            let _ = std::fs::write(path, name);
+            let _ = write(&path, name);
         }
     }
 
@@ -129,7 +154,7 @@ impl Saved {
     /// caller has to use another one.
     pub fn did_hang(&mut self, device: &str) -> bool {
         let note = self.device_note().and_then(|path| {
-            let note = std::fs::read_to_string(&path).ok();
+            let note = read(&path);
             let _ = std::fs::remove_file(path);
             note
         });
@@ -153,7 +178,7 @@ impl Saved {
         let Some(path) = &self.path else {
             return Start::Fresh;
         };
-        let saved = std::fs::read_to_string(path).ok();
+        let saved = read(path);
         let (start, rest) = match saved {
             None => (Start::Fresh, ""),
             Some(saved) => match saved.strip_prefix(SHUTTING_DOWN) {
@@ -176,7 +201,7 @@ impl Saved {
     /// `usual`, and that is then what the next failure comes back to.
     pub fn screen(&mut self, usual: bool) -> bool {
         let path = self.path.as_ref().map(|path| path.with_file_name("screen"));
-        let saved = path.and_then(|path| std::fs::read_to_string(path).ok());
+        let saved = path.and_then(|path| read(&path));
         let on = saved.map_or(usual, |saved| saved != "off");
         self.keep_screen(on);
         on
@@ -185,7 +210,7 @@ impl Saved {
     pub fn keep_screen(&mut self, on: bool) {
         let Some(path) = &self.path else { return };
         let text = if on { "on" } else { "off" };
-        if let Err(error) = std::fs::write(path.with_file_name("screen"), text) {
+        if let Err(error) = write(&path.with_file_name("screen"), text) {
             eprintln!("cannot remember the screen: {error}");
         }
     }
@@ -196,7 +221,7 @@ impl Saved {
             return;
         }
         self.last = None;
-        match std::fs::write(path, text) {
+        match write(path, text) {
             Ok(()) => self.last = Some(text.into()),
             // The shell tries again twice a second. One line is enough.
             Err(error) if !self.complained => {
@@ -226,7 +251,11 @@ mod tests {
             for failure in [First, Again, Again] {
                 let (at_start, saved) = start();
                 assert_eq!(at_start, None);
-                assert_eq!(saved.voice_failure()(), failure);
+                // It is not heard at the first try.
+                for _ in 0..2 {
+                    assert_eq!(saved.voice_failure()(), failure);
+                }
+                saved.failure_was_heard(false)();
             }
             let (at_start, mut saved) = start();
             assert_eq!(at_start, None);
@@ -235,10 +264,15 @@ mod tests {
         // And these could not, so the next one does it at its start.
         assert_eq!(start().0, None);
         assert_eq!(start().0, Some(First));
+        // There was no sound device then.
+        let (at_start, saved) = start();
+        assert_eq!(at_start, Some(First));
+        saved.failure_was_heard(true)();
         assert_eq!(start().0, Some(Again));
         let (at_start, saved) = start();
         assert_eq!(at_start, Some(Again));
         assert_eq!(saved.voice_failure()(), Again);
+        saved.failure_was_heard(false)();
         let (at_start, mut saved) = start();
         assert_eq!(at_start, None);
         saved.voice_works();
@@ -247,6 +281,29 @@ mod tests {
         let mut nowhere = Saved::new(None);
         assert_eq!(nowhere.begin_voice(), None);
         assert_eq!(nowhere.voice_failure()(), First);
+    }
+
+    #[test]
+    fn nothing_in_the_folder_can_hold_up_the_start() {
+        let folder = TempFolder::new();
+        for name in ["position", "device", "voice", "screen"] {
+            let mut pipe = std::process::Command::new("mkfifo");
+            assert!(pipe.arg(folder.join(name)).status().unwrap().success());
+        }
+        let (send, done) = std::sync::mpsc::channel();
+        let path = folder.to_path_buf();
+        std::thread::spawn(move || {
+            let mut saved = Saved::new(Some(&path));
+            saved.did_hang("plughw:0,0");
+            saved.begin_device("plughw:0,0");
+            assert_eq!(saved.begin_voice(), None);
+            assert!(saved.screen(true));
+            saved.take();
+            saved.keep("here", false);
+            send.send(()).unwrap();
+        });
+        let waited = done.recv_timeout(std::time::Duration::from_secs(5));
+        assert!(waited.is_ok(), "the start waits");
     }
 
     #[test]

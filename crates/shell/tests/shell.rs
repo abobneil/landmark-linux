@@ -131,8 +131,8 @@ impl<'a> Rig<'a> {
                 }
             },
             preferences.devices(),
-            Vec::new,
-            Vec::new,
+            || Vec::new().into(),
+            || Vec::new().into(),
             Trace::to_file(&trace).unwrap(),
             move |returned| {
                 let _ = send.send(Event::SoundReturned(returned));
