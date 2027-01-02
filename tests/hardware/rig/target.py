@@ -26,31 +26,29 @@ print(len(panels), int("enabled" in panels), max(light, default=-1), int(any(mem
       int(any(memory[:len(memory) // 4])), int(bytes([144] * 3) in memory))
 """
 
-# Prints whether anything can be seen, from before a key press until its words are over: "power" and
-# the time whenever that changes, and "memory" and the time after each look. Reading all of the memory
-# takes most of a second, so it looks only at some places, and first finds some with the picture in them.
-WATCH = r"""import glob, os, threading, time
-SIZE, MOST = 4096, 24
-paths = [p for p in glob.glob("/sys/class/drm/card*-*/enabled") if p.split("-")[1] in ("eDP", "LVDS", "DSI")]
-files = [os.open(p, os.O_RDONLY) for p in paths + glob.glob("/sys/class/backlight/*/actual_brightness")]
-def watch_power():
-    last = None
+# Prints whether anything can be seen, from before a key press until its words are over: "power" each
+# time that changes and every tenth of a second, and "memory" after each look at all of it, always with
+# the time. Each is a process of its own, because a look takes up to two tenths of a second.
+WATCH = r"""import glob, mmap, os, time
+def say(what, there):
+    os.write(1, b"%s %f %d\n" % (what, time.monotonic(), there))
+if os.fork():
+    paths = [p for p in glob.glob("/sys/class/drm/card*-*/enabled") if p.split("-")[1] in ("eDP", "LVDS", "DSI")]
+    files = [os.open(p, os.O_RDONLY) for p in paths + glob.glob("/sys/class/backlight/*/actual_brightness")]
+    last, said = None, 0
     while True:
-        now = int(any(os.pread(f, 20, 0).strip() not in (b"disabled", b"0") for f in files))
-        if now != last:
-            print("power", time.monotonic(), now, flush=True)
-        last = now
+        there = any(os.pread(f, 20, 0).strip() not in (b"disabled", b"0") for f in files)
+        if there != last or time.monotonic() - said > 0.1:
+            say(b"power", there)
+            last, said = there, time.monotonic()
         time.sleep(0.003)
-screen = os.open("/dev/fb0", os.O_RDONLY)
-memory = open("/dev/fb0", "rb").read()
-places = [at for at in range(0, len(memory), SIZE) if any(memory[at:at + SIZE])] or range(0, len(memory), SIZE)
-places = [places[(len(places) - 1) * n // (MOST - 1)] for n in range(MOST)]
-threading.Thread(target=watch_power, daemon=True).start()
+screen = open("/dev/fb0", "rb")
+memory = mmap.mmap(screen.fileno(), len(screen.read()), mmap.MAP_SHARED, mmap.PROT_READ)
 while True:
-    there = int(any(any(os.pread(screen, SIZE, at)) for at in places))
-    print("memory", time.monotonic(), there, flush=True)
-    time.sleep(0.01)
+    look = memory[:]
+    say(b"memory", look.count(0) < len(look))
 """
+GAP = 0.5  # seconds: what happens in a longer time between two looks could be missed
 
 # What was so before the tests, until put_back() has made it so again. It is there as a whole or not at all.
 BEFORE = "/var/lib/headland-rig"
@@ -118,7 +116,8 @@ class Target:
         path = shlex.quote(self.settings_path)
         self.root(f"""set -e
             cd {BEFORE} 2>/dev/null || exit 0
-            systemctl stop {self.service}
+            # It may not be installed, but it may not run on either.
+            systemctl stop {self.service} || if systemctl is-active -q {self.service}; then exit 1; fi
             rm -f {self.trace_path} {self.trace_path}.old
             if [ -e settings ]; then cp -p settings {path}.new; mv {path}.new {path}; else rm -f {path}; fi
             chvt "$(tr -dc 0-9 < console)"
@@ -223,10 +222,13 @@ class Watch:
             what, moment, there = line.split()
             self.seen.append((what.decode(), float(moment), there == b"1"))
 
-    def problem(self, said):
-        """What could still be seen at the time `said` on the laptop's clock, or later. Or ""."""
+    def problem(self, said, over):
+        """What could still be seen at the time `said` on the laptop's clock, or later. Or "". The words
+        were over at the time `over`, and until then nothing may have been missed."""
         for what, name in (("power", "the panel was on"), ("memory", "the picture was there to be read")):
             seen = [(moment, there) for kind, moment, there in self.seen if kind == what]
+            if seen[-1][0] < over or any(b - a > GAP for (a, _), (b, _) in zip(seen, seen[1:])):
+                raise RigError("the laptop's screen was not watched all the time")
             dark_since = None
             for moment, there in seen:
                 dark_since = None if there else moment if dark_since is None else dark_since

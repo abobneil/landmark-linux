@@ -2,6 +2,8 @@
 //!
 //! These tests stop at the words. `shell.rs` tests what then happens to them.
 
+use std::time::Instant;
+
 use headland_shell::keys::Keyboard;
 use headland_shell::preferences::Preferences;
 use headland_shell::session::{Effect, Reaction, Session};
@@ -992,56 +994,47 @@ fn a_change_that_ended_in_help_cannot_be_kept() {
 
 #[test]
 fn screen_off_and_on() {
+    const HERE: &str = "Launcher, list. Notes, 1 of 4.";
     let mut person = Person::at_the_launcher();
+    let now = Instant::now();
+    person.session.light.start(true, now);
     let turn = |person: &mut Person, on| {
         let reaction = person.react("insert+control+escape");
         // Nothing is said until it is true.
-        assert_eq!(
-            (reaction.say, reaction.effect),
-            (None, Some(Effect::Screen(on)))
-        );
+        let nothing_yet = (None, Some(Effect::Screen));
+        assert_eq!((reaction.say, reaction.effect), nothing_yet);
+        assert_eq!(person.session.light.request().on, on);
+        person.press("insert+tab", HERE);
+    };
+    let answer = |person: &mut Person, worked| {
+        let light = &mut person.session.light;
+        light.answer(light.request().number, worked, now).unwrap()
     };
     turn(&mut person, false);
-    person.press("insert+tab", "Launcher, list. Notes, 1 of 4.");
-    assert_eq!(person.session.screen_turned(false, true), "Screen off");
-    person.press("insert+tab", "Launcher, list. Notes, 1 of 4. Screen off.");
+    assert_eq!(answer(&mut person, true), "Screen off");
+    person.press("insert+tab", &format!("{HERE} Screen off."));
 
     turn(&mut person, true);
-    assert_eq!(
-        person.session.screen_turned(true, false),
-        "The screen could not be turned on."
-    );
+    let failed = "The screen could not be turned on.";
+    assert_eq!(answer(&mut person, false), failed);
     // Whether it is off is not clear until the next answer.
-    person.press("insert+tab", "Launcher, list. Notes, 1 of 4.");
-    assert_eq!(person.session.screen_turned(false, true), "Screen off");
+    person.press("insert+tab", HERE);
+    assert_eq!(answer(&mut person, true), "Screen off");
     turn(&mut person, true);
-    assert_eq!(person.session.screen_turned(true, true), "Screen on");
-
-    // Twice before the first is done means back to how it was.
-    turn(&mut person, false);
-    turn(&mut person, true);
-    assert_eq!(person.session.screen_turned(false, true), "Screen off");
-    assert_eq!(person.session.screen_turned(true, true), "Screen on");
+    assert_eq!(answer(&mut person, true), "Screen on");
 
     turn(&mut person, false);
-    assert_eq!(
-        person.session.screen_turned(false, false),
-        "The screen could not be turned off."
-    );
-    person.press(
-        "insert+tab",
-        "Launcher, list. Notes, 1 of 4. The screen could not be turned off.",
-    );
+    let failed = "The screen could not be turned off.";
+    assert_eq!(answer(&mut person, false), failed);
+    person.press("insert+tab", &format!("{HERE} {failed}"));
     // It can still get there by itself.
-    assert_eq!(person.session.screen_turned(false, true), "Screen off");
-    person.press("insert+tab", "Launcher, list. Notes, 1 of 4. Screen off.");
+    assert_eq!(answer(&mut person, true), "Screen off");
+    person.press("insert+tab", &format!("{HERE} Screen off."));
     // The other consoles are always shown.
-    person.react("control+alt+f2");
-    person.press("insert+tab", "Launcher, list. Notes, 1 of 4.");
-    person.session.screen_turned(false, true);
-    person.session.came_back();
-    person.press("insert+tab", "Launcher, list. Notes, 1 of 4.");
-    person.session.screen_turned(false, false);
+    person.session.light.in_front(false, now);
+    person.press("insert+tab", HERE);
+    person.session.light.in_front(true, now);
+    person.press("insert+tab", HERE);
     turn(&mut person, true);
 }
 

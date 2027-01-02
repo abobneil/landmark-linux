@@ -91,6 +91,10 @@ def misplaced(step, steps):
         return "'expect the rest' comes after the key press that lets paused words go on"
     if before.unspoken and not (step.kind == "sound" and step.interrupted):
         return "after 'expect unspoken' comes 'expect interrupted sound'"
+    action = max(number for number, s in enumerate(steps) if s.kind in ACTIONS)
+    words = [s for s in steps[action:] if s.kind == "expect" and not s.failed]
+    if step.text == "the screen off" and (not words or steps[action].kind == "restart computer"):
+        return "'expect the screen off' comes after words, and not right after the computer starts"
     if before.kind == "screen" and not acting and step.kind != "screen":
         return "after the last words comes what the screen shows, and then the next key press"
     if before.kind == "silence" and not acting and step.kind not in ("key to sound", "screen"):

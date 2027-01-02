@@ -21,6 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use headland_shell::captions::Caption;
+use headland_shell::light::{Light, Request};
 use headland_shell::picture::Picture;
 use headland_shell::preferences::Preferences;
 use headland_shell::saved::{Failure, Saved};
@@ -125,12 +126,12 @@ fn main() {
         exit(i32::from(!shell.was_heard()));
     }
     let screen_on = saved.screen(screen_at_startup);
-    let console = Console::take_over(screen_on, events.clone());
+    let console = Console::take_over(events.clone());
     let console = console.expect("no text console on standard input");
     let number = console.number();
     let in_front = console.is_in_front();
     let mut session = Session::new(preferences, number);
-    session.screen_starts(screen_on);
+    session.light = Light::new(screen_on);
     session.set_captions(env::var_os("HEADLAND_CAPTIONS").is_some_and(|when| when == "always"));
     let save_events = events.clone();
     let keeper = Keeper::new(state.as_deref(), move |worked| {
@@ -174,9 +175,7 @@ struct NoConsole;
 impl Machine for NoConsole {
     fn show(&mut self, _: Picture, _: Option<Caption>) {}
 
-    fn turn_screen(&mut self, _: bool) {}
-
-    fn in_front(&mut self, _: bool) {}
+    fn ask_screen(&mut self, _: Request) {}
 
     fn show_console(&mut self, _: u8) {}
 }

@@ -144,8 +144,7 @@ def main():
         if options.remove_stand_in:
             standin.remove(target)
             target.put_back()
-            target.root(f"if systemctl is-enabled -q {real}; then systemctl start {real}; fi")
-            print("The stand-in is gone from the laptop, and the real shell runs if it is installed.")
+            print("The stand-in is gone from the laptop, and everything there is as it was before the tests.")
             return 0
         changed = True
         laptop.note_before()

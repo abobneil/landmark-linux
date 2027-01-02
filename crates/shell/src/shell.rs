@@ -10,6 +10,7 @@ use headland_speech::{Health, Progress, Returned, Speaker};
 
 use crate::captions::Caption;
 use crate::keys::Keyboard;
+use crate::light::Request;
 use crate::messages::{
     Messages, NOT_SAVED, OTHER_DEVICE, RESTARTED, SCREEN_NOT_OFF, SCREEN_NOT_ON, SHUT_DOWN_FAILED,
 };
@@ -31,12 +32,9 @@ pub trait Machine {
     /// Without a caption only the picture is shown.
     fn show(&mut self, picture: Picture, caption: Option<Caption>);
 
-    /// Returns at once. The answer comes as `Event::ScreenTurned`.
-    fn turn_screen(&mut self, on: bool);
-
-    /// Whether the shell's console is in front of the others from now on. What
-    /// they show can be seen even if the shell's screen is off.
-    fn in_front(&mut self, yes: bool);
+    /// What the screen has to be like from now on. Returns at once. The answer
+    /// comes as `Event::ScreenTurned` with the number of the request.
+    fn ask_screen(&mut self, request: Request);
 
     /// Brings another text console to the front. Returns at once. `Event::Left`
     /// comes when the console is there.
@@ -61,9 +59,9 @@ pub enum Event {
     },
     /// The sound devices that there are now.
     DevicesFound(Vec<SoundDevice>),
-    /// What came of turning the screen on or off.
+    /// Whether the screen is as this request wants it.
     ScreenTurned {
-        on: bool,
+        request: u64,
         worked: bool,
     },
 }
@@ -141,6 +139,8 @@ impl<M: Machine> Shell<M> {
             said_on: String::new(),
             greeting: Some(greeting),
         };
+        shell.session.light.start(in_front, Instant::now());
+        shell.ask_screen();
         if in_front {
             shell.greet();
         } else {
@@ -187,10 +187,12 @@ impl<M: Machine> Shell<M> {
             self.saved.voice_works();
         }
         if let Some((number, _)) = self.going_to.take_if(|(_, until)| now >= *until) {
-            self.machine.in_front(true);
+            self.show_own_console(true);
             let words = self.session.stayed(number);
             self.say(&words);
         }
+        let words = self.session.light.tick(now);
+        self.tell_of_screen(words);
         if now.saturating_duration_since(self.last_key) > PATIENCE
             && self.session.preferences().is_risky()
         {
@@ -227,17 +229,9 @@ impl<M: Machine> Shell<M> {
                 self.keyboard.release_all();
                 self.change_console(event == Event::Left);
             }
-            Event::ScreenTurned { on, worked } => {
-                let words = self.session.screen_turned(on, worked);
-                self.saved.keep_screen(self.session.is_screen_wanted());
-                if worked {
-                    // The screen goes off by itself after it did not go on.
-                    self.messages
-                        .remove(if on { SCREEN_NOT_ON } else { SCREEN_NOT_OFF });
-                    self.say(words);
-                } else {
-                    self.tell(words);
-                }
+            Event::ScreenTurned { request, worked } => {
+                let words = self.session.light.answer(request, worked, Instant::now());
+                self.tell_of_screen(words);
             }
             Event::SettingsSaved { worked: true } => self.messages.remove(NOT_SAVED),
             Event::SettingsSaved { worked: false } => self.tell(NOT_SAVED),
@@ -292,15 +286,16 @@ impl<M: Machine> Shell<M> {
 
     fn change_console(&mut self, away: bool) {
         let asked = self.going_to.take();
+        // Also if the shell has not noticed the stay. The kernel cleared the
+        // screen.
+        self.show_own_console(!away);
         if away == self.away && (away || asked.is_none()) {
             return;
         }
         self.away = away;
-        self.machine.in_front(!away);
         // Words about the place before are out of date.
         self.stop_speech();
         if !away {
-            self.session.came_back();
             self.greet();
             return;
         }
@@ -336,18 +331,16 @@ impl<M: Machine> Shell<M> {
         match reaction.effect {
             None | Some(Effect::Pause) => self.keep_position(),
             Some(Effect::Wait) => self.speaker.sound_working(),
-            Some(Effect::Screen(on)) => {
-                // First, so that it also counts if the shell ends here.
-                self.saved.keep_screen(on);
+            Some(Effect::Screen) => {
                 self.messages.remove(SCREEN_NOT_ON);
                 self.messages.remove(SCREEN_NOT_OFF);
                 self.speaker.sound_working();
-                self.machine.turn_screen(on);
+                self.ask_screen();
             }
             Some(Effect::Console(number)) => {
                 self.speaker.sound_working();
                 // Before the switch: nothing may be drawn over the other console.
-                self.machine.in_front(false);
+                self.show_own_console(false);
                 self.machine.show_console(number);
                 self.going_to = Some((number, Instant::now() + SWITCH_TIME));
             }
@@ -382,6 +375,33 @@ impl<M: Machine> Shell<M> {
         if *preferences.kept() != self.kept {
             self.kept = preferences.kept().clone();
             self.keeper.save(&self.kept);
+        }
+    }
+
+    /// Whether the shell's console is in front of the others from now on.
+    fn show_own_console(&mut self, yes: bool) {
+        self.session.light.in_front(yes, Instant::now());
+        self.ask_screen();
+    }
+
+    fn ask_screen(&mut self) {
+        let request = self.session.light.request();
+        // First, so that it also counts if the shell ends here.
+        self.saved.keep_screen(request.on);
+        self.machine.ask_screen(request);
+    }
+
+    fn tell_of_screen(&mut self, words: Option<&'static str>) {
+        let Some(words) = words else { return };
+        self.messages.remove(SCREEN_NOT_OFF);
+        if words == SCREEN_NOT_ON {
+            // It goes off again.
+            self.ask_screen();
+        }
+        if matches!(words, SCREEN_NOT_ON | SCREEN_NOT_OFF) {
+            self.tell(words);
+        } else {
+            self.say(words);
         }
     }
 

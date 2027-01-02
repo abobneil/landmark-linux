@@ -2,6 +2,7 @@
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
+use std::time::Instant;
 
 use headland_speech::Manner;
 use headland_speech::alsa::SoundDevice;
@@ -11,7 +12,7 @@ use crate::commands::{self, Action, Hint, Input, Request, Scope};
 use crate::help::{Help, Here};
 use crate::keys::{Key, Press, character_name};
 use crate::launcher::{Launcher, Shared};
-use crate::messages::{SCREEN_NOT_OFF, SCREEN_NOT_ON};
+use crate::light::Light;
 use crate::preferences::{Preferences, QUESTION};
 use crate::settings::TypingEcho;
 use crate::spoken;
@@ -32,11 +33,7 @@ pub struct Session {
     last_words: String,
     /// The text console the shell itself is on.
     own_console: u8,
-    /// What the person last asked for. It takes a moment until it is so.
-    screen_wanted: bool,
-    /// What to say about the screen to somebody who asks where they are.
-    /// Nothing if it is on, and nothing while it is not clear.
-    screen: Option<&'static str>,
+    pub light: Light,
     captions: bool,
 }
 
@@ -75,8 +72,8 @@ pub enum Effect {
     Pause,
     /// The words come later. They are those of `devices_found`.
     Wait,
-    /// Turn the screen on or off. `screen_turned` has the words once it is done.
-    Screen(bool),
+    /// Turn the screen on or off, as `light` says now. It has the words later.
+    Screen,
 }
 
 impl Session {
@@ -94,25 +91,9 @@ impl Session {
             last_action: None,
             last_words: String::new(),
             own_console,
-            screen_wanted: true,
-            screen: None,
+            light: Light::new(true),
             captions: false,
         }
-    }
-
-    pub fn screen_starts(&mut self, on: bool) {
-        self.screen_wanted = on;
-    }
-
-    /// What has to come back after a failure. It may not be so yet.
-    pub fn is_screen_wanted(&self) -> bool {
-        self.screen_wanted
-    }
-
-    /// Another console could be seen until now, so the screen has yet to go off
-    /// again. `screen_turned` comes once it did.
-    pub fn came_back(&mut self) {
-        self.screen = None;
     }
 
     /// Whether the words being spoken are shown to a sighted person.
@@ -224,22 +205,6 @@ impl Session {
         ))
     }
 
-    /// The screen was to be turned on or off, and that did or did not work.
-    pub fn screen_turned(&mut self, on: bool, worked: bool) -> &'static str {
-        if !worked {
-            // Also if it did not go on: then it goes off again, all of it.
-            self.screen_wanted = false;
-        }
-        let (words, later) = match (on, worked) {
-            (true, true) => ("Screen on", None),
-            (false, true) => ("Screen off", Some("Screen off")),
-            (true, false) => (SCREEN_NOT_ON, None),
-            (false, false) => (SCREEN_NOT_OFF, Some(SCREEN_NOT_OFF)),
-        };
-        self.screen = later;
-        words
-    }
-
     pub fn press(&mut self, press: &Press) -> Reaction {
         if self.learning {
             let words = self.learn(press);
@@ -306,7 +271,7 @@ impl Session {
         if self.learning {
             words = spoken::sentences(&[&words, "Keyboard help is on"]);
         }
-        if let Some(screen) = self.screen {
+        if let Some(screen) = self.light.known() {
             words = spoken::sentences(&[&words, screen]);
         }
         if self.asking {
@@ -378,11 +343,10 @@ impl Session {
             Action::Slower => self.change_preferences().change_rate(false),
             Action::RestoreSpeech => self.change_preferences().restore_speech(),
             Action::Screen => {
-                self.screen_wanted = !self.screen_wanted;
-                self.screen = None;
+                self.light.turn(Instant::now());
                 return Reaction {
                     say: None,
-                    effect: Some(Effect::Screen(self.screen_wanted)),
+                    effect: Some(Effect::Screen),
                 };
             }
             Action::Captions => {
@@ -517,8 +481,6 @@ impl Session {
         if number == self.own_console {
             return Reaction::say(self.where_am_i());
         }
-        // The other console will be seen.
-        self.screen = None;
         Reaction {
             say: None,
             effect: Some(Effect::Console(number)),

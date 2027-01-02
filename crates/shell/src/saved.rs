@@ -189,13 +189,16 @@ impl Saved {
         self.write(&format!("{mark}{position}"));
     }
 
-    /// Whether the person wanted the screen on when the shell failed. At any
+    /// Whether the person wanted the screen on when the shell failed. If that
+    /// cannot be read it counts as off: what was on it may be private. At any
     /// other start it is `usual`, and that is then what the next failure comes
-    /// back to. A note that was cut short counts as off: the screen may be private.
+    /// back to. Has to come before `take`.
     pub fn screen(&mut self, usual: bool) -> bool {
         let path = self.path.as_ref().map(|path| path.with_file_name("screen"));
         let saved = path.and_then(|path| read(&path));
-        let on = saved.map_or(usual, |saved| saved == "on");
+        // The position is there from the first moment of a run to its planned end.
+        let has_failed = self.path.as_ref().is_some_and(|path| path.exists());
+        let on = saved.map_or(usual && !has_failed, |saved| saved == "on");
         self.keep_screen(on);
         on
     }
@@ -203,7 +206,10 @@ impl Saved {
     pub fn keep_screen(&mut self, on: bool) {
         let Some(path) = &self.path else { return };
         let text = if on { "on" } else { "off" };
-        if let Err(error) = write(&path.with_file_name("screen"), text) {
+        let path = path.with_file_name("screen");
+        // First, because an old note is worse than none.
+        let _ = std::fs::remove_file(&path);
+        if let Err(error) = write(&path, text) {
             eprintln!("cannot remember the screen: {error}");
         }
     }
