@@ -24,6 +24,8 @@ pub struct Saved {
     /// The sound device that the note names, while there is one.
     device: Option<String>,
     device_dropped: bool,
+    /// Whether the note about a failed voice may still be there.
+    voice_note: bool,
 }
 
 const SHUTTING_DOWN: &str = "shutting down\n";
@@ -37,7 +39,33 @@ impl Saved {
             complained: false,
             device: None,
             device_dropped: false,
+            voice_note: true,
         }
+    }
+
+    /// To be called when speech has failed for good in this run. Answers
+    /// whether it is the first time since words were heard.
+    pub fn voice_failure(&self) -> impl Fn() -> bool + Send + 'static {
+        let note = self.voice_note();
+        move || {
+            let Some(note) = &note else { return true };
+            let first = !note.exists();
+            let _ = std::fs::write(note, "");
+            first
+        }
+    }
+
+    /// Words were heard.
+    pub fn voice_works(&mut self) {
+        if std::mem::take(&mut self.voice_note)
+            && let Some(path) = self.voice_note()
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    fn voice_note(&self) -> Option<PathBuf> {
+        self.path.as_ref().map(|path| path.with_file_name("voice"))
     }
 
     /// Notes which device the shell is about to use. A call to a device can
@@ -128,6 +156,18 @@ impl Saved {
 mod tests {
     use super::*;
     use headland_speech::fake::TempFolder;
+
+    #[test]
+    fn tells_the_first_failure_of_speech_from_the_next_ones() {
+        let folder = TempFolder::new();
+        for _ in 0..2 {
+            assert!(Saved::new(Some(&folder)).voice_failure()());
+            assert!(!Saved::new(Some(&folder)).voice_failure()());
+            assert!(!Saved::new(Some(&folder)).voice_failure()());
+            Saved::new(Some(&folder)).voice_works();
+        }
+        assert!(Saved::new(None).voice_failure()());
+    }
 
     #[test]
     fn tries_again_after_it_could_not_write() {

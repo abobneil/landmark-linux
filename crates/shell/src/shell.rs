@@ -182,6 +182,9 @@ impl<M: Machine> Shell<M> {
         if !self.changing_device && self.speaker.health() == Health::Working {
             self.saved.end_device();
         }
+        if self.was_heard() {
+            self.saved.voice_works();
+        }
         if now.saturating_duration_since(self.last_key) > PATIENCE
             && self.session.preferences().is_risky()
         {

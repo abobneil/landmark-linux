@@ -17,6 +17,9 @@ pub const PIECE: usize = SAMPLE_RATE as usize / 200;
 /// 100 milliseconds.
 const PROOF: usize = PIECE * 20;
 
+/// While the device has this much to play, it can do without more for now.
+const ENOUGH: usize = PIECE * 2;
+
 /// A device that has more than this still to play has stopped playing: 1 second.
 const STALLED: usize = PIECE * 200;
 
@@ -52,6 +55,8 @@ pub struct Output<S, F> {
     /// still has to play.
     given: usize,
     waiting: usize,
+    /// When that was so.
+    looked_at: Instant,
     last_sample: i16,
 }
 
@@ -66,6 +71,7 @@ impl<S: Sound, F: FnMut(Returned)> Output<S, F> {
             ready: false,
             given: 0,
             waiting: 0,
+            looked_at: Instant::now(),
             last_sample: 0,
         }
     }
@@ -84,6 +90,12 @@ impl<S: Sound, F: FnMut(Returned)> Output<S, F> {
 
     pub fn waiting(&self) -> usize {
         self.waiting
+    }
+
+    /// How long the device can do without more.
+    pub fn spare_time(&self) -> Duration {
+        let spare = self.waiting.saturating_sub(ENOUGH) as u32;
+        (Duration::from_secs(1) * spare / SAMPLE_RATE).saturating_sub(self.looked_at.elapsed())
     }
 
     /// How many of the samples given were heard.
@@ -147,6 +159,7 @@ impl<S: Sound, F: FnMut(Returned)> Output<S, F> {
             problem => {
                 self.sound.close();
                 self.given = 0;
+                self.waiting = 0;
                 self.last_sample = 0;
                 let problem = problem.err().unwrap_or(NoSound::Broken);
                 if problem == NoSound::Absent {
@@ -155,6 +168,7 @@ impl<S: Sound, F: FnMut(Returned)> Output<S, F> {
                 return Err(problem);
             }
         };
+        self.looked_at = Instant::now();
         self.given += samples.len();
         self.last_sample = samples.last().copied().unwrap_or(self.last_sample);
         // At the first start every moment counts, and no words were lost yet.

@@ -60,12 +60,20 @@ fn main() {
         preferences.drop_device();
     }
     let volume = preferences.now().volume;
+    let is_first_failure = saved.voice_failure();
     let sound_events = events.clone();
     let speaker = Speaker::start(
-        || Espeak::load(VOICE).expect("no voice"),
+        vec![Box::new(|| Ok(Box::new(Espeak::load(VOICE)?)))],
         AlsaSound::new,
         preferences.devices(),
         move || tones::start(volume),
+        move || {
+            if is_first_failure() {
+                tones::speech_failed(volume)
+            } else {
+                tones::speech_still_fails(volume)
+            }
+        },
         open_trace(),
         move |returned| {
             let _ = sound_events.send(Event::SoundReturned(returned));
@@ -109,7 +117,7 @@ fn main() {
         shell.tick(Instant::now());
         let health = shell.speaker().health();
         if health == Health::Broken {
-            eprintln!("words fail again and again");
+            eprintln!("speech fails again and again");
             exit(1);
         }
         systemd::notify(systemd::report(health));

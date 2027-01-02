@@ -102,7 +102,7 @@ impl<'a> Rig<'a> {
             let _ = save_events.send(Event::NotSaved);
         });
         let speaker = Speaker::start(
-            || FakeVoice,
+            vec![FakeVoice::load()],
             {
                 let sound = sound.clone();
                 move |name| {
@@ -112,6 +112,7 @@ impl<'a> Rig<'a> {
                 }
             },
             preferences.devices(),
+            Vec::new,
             Vec::new,
             Trace::to_file(&trace).unwrap(),
             move |returned| {

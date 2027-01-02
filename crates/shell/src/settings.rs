@@ -31,7 +31,7 @@ pub struct Range {
 /// Words a minute.
 pub const RATE: Range = Range {
     lowest: 100,
-    highest: 450,
+    highest: 900,
     step: 25,
     normal: 175,
 };
@@ -367,7 +367,7 @@ mod tests {
             "rate=",
             "rate=fast",
             "rate=99",
-            "rate=451",
+            "rate=901",
             "rate=-175",
             "rate=99999999999",
             "volume=0",

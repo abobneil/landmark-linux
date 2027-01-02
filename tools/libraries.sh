@@ -65,3 +65,37 @@ ar rcs "$out/libespeak-ng.a" ./*.o
 mkdir "$out/voice"
 cd "$tree/root/usr/lib/x86_64-linux-gnu/espeak-ng-data"
 cp phontab phonindex phondata intonations en_dict lang/gmw/en-US "$out/voice/"
+
+# What the person hears when there is no voice: a recording of the voice.
+mkdir "$tree/work/recording"
+cd "$tree/work/recording"
+mkdir -p voice/lang
+cp "$out"/voice/{phontab,phonindex,phondata,intonations,en_dict} voice/
+cp "$out/voice/en-US" voice/lang/en-us
+cat > record.c << 'RECORD'
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <espeak-ng/speak_lib.h>
+
+FILE *headland_voice_open(const char *path, const char *mode) { return fopen(path, mode); }
+int headland_voice_length(const char *path) {
+    struct stat about;
+    if (stat(path, &about) != 0) return -errno;
+    return S_ISDIR(about.st_mode) ? -EISDIR : (int)about.st_size;
+}
+static int write_samples(short *samples, int count, espeak_EVENT *events) {
+    if (samples) fwrite(samples, sizeof *samples, count, stdout);
+    return 0;
+}
+int main(int count, char **words) {
+    if (count != 2 || espeak_Initialize(AUDIO_OUTPUT_SYNCHRONOUS, 0, "voice", 0) != 22050) return 1;
+    espeak_SetSynthCallback(write_samples);
+    return espeak_SetVoiceByName("en-us") ||
+        espeak_Synth(words[1], strlen(words[1]) + 1, 0, POS_CHARACTER, 0, espeakCHARS_UTF8, NULL, NULL);
+}
+RECORD
+gcc -static -O2 -I"$tree/work/espeak-ng/src/include" record.c "$out/libespeak-ng.a" -lm -o record
+./record "Speech failed. Trying again." > "$out/speech-failed"
+[ "$(stat -c %s "$out/speech-failed")" -gt 50000 ]

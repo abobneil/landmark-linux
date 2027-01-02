@@ -10,6 +10,9 @@
 #
 # They are fetched again after a week, so that fixes from Debian reach Headland.
 set -euo pipefail
+# Two builds of the same code must be the same file, whatever language the
+# computer is set to. The order of files in a library depends on it.
+export LC_ALL=C
 source=$(cd "$(dirname "$0")/.." && pwd)
 build=${HEADLAND_BUILD_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/headland-build}
 mkdir -p "$(dirname "$build")"

@@ -9,12 +9,14 @@ mod progress;
 pub mod speaker;
 pub mod tones;
 pub mod trace;
+mod worker;
 
 use std::ops::ControlFlow;
 
 pub use progress::Progress;
 pub use speaker::{Devices, Health, Returned, Speaker};
 pub use trace::{SpeechEvent, Trace};
+pub use worker::LoadVoice;
 
 /// Samples a second, in one channel, everywhere between voice and device.
 pub const SAMPLE_RATE: u32 = 22_050;

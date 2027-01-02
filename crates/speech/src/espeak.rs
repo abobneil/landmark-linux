@@ -149,6 +149,18 @@ impl Espeak {
     }
 }
 
+/// From 450 words a minute on, the library speaks in another way: it speeds up
+/// finished sound, which stays correct up to 1200 at least. 450 is then slower
+/// than 425 was, so it has to be asked for more.
+fn rate(words_per_minute: u32) -> c_int {
+    let more = if words_per_minute < 450 {
+        0
+    } else {
+        words_per_minute / 7
+    };
+    (words_per_minute + more) as c_int
+}
+
 /// What the callback works with, as a pointer to `Call` on the stack of
 /// `speak`. Zero outside a call.
 static CALL: Mutex<usize> = Mutex::new(0);
@@ -236,7 +248,7 @@ impl Voice for Espeak {
         // all sound has been handed over.
         let (set, result) = unsafe {
             // 100 is the normal volume for the library, and 200 the loudest.
-            let set = espeak_SetParameter(PARAMETER_RATE, manner.words_per_minute as c_int, 0)
+            let set = espeak_SetParameter(PARAMETER_RATE, rate(manner.words_per_minute), 0)
                 | espeak_SetParameter(PARAMETER_VOLUME, manner.volume as c_int * 2, 0)
                 | espeak_SetParameter(PARAMETER_PITCH, manner.pitch as c_int, 0);
             let result = espeak_Synth(
@@ -263,6 +275,8 @@ impl Voice for Espeak {
 mod tests {
     use super::*;
 
+    const LONG: &str = "Enter, open Settings. Up or Down, move. Home or End, first or last.";
+
     /// One test, because the library allows only one voice in a process.
     #[test]
     fn speaks_and_stops() {
@@ -287,6 +301,13 @@ mod tests {
         let normal = length(&mut voice, "Settings, 2 of 4", 175);
         assert!(normal > SAMPLE_RATE as usize / 2, "only {normal} samples");
         assert!(length(&mut voice, "Settings, 2 of 4", 350) < normal * 7 / 10);
+
+        // Each step is faster than the one before, up to the fastest, and no
+        // words get lost on the way.
+        let lengths = [400, 425, 450, 475, 900].map(|speed| length(&mut voice, LONG, speed));
+        assert!(lengths.is_sorted_by(|a, b| a > b), "{lengths:?}");
+        let halves = lengths[2] as f32 / lengths[4] as f32;
+        assert!((1.95..2.05).contains(&halves), "{halves}");
 
         // Letters beyond ASCII are letters, not symbols to be read out.
         let accent = length(&mut voice, "café", 175);

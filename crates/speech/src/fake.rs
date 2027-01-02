@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::alsa::SoundDevice;
-use crate::{Manner, NoSound, Part, SAMPLE_RATE, Sound, Voice};
+use crate::{LoadVoice, Manner, NoSound, Part, SAMPLE_RATE, Sound, Voice};
 
 /// A new folder that nobody else can use. It is there as long as this is.
 pub struct TempFolder(PathBuf);
@@ -54,6 +54,12 @@ impl FakeVoice {
     pub const FAILS: &str = "(fails)";
     /// The voice says it spoke this text, but makes no sound.
     pub const MUTE: &str = "(mute)";
+    /// The voice never comes back from this text.
+    pub const HANGS: &str = "(hangs)";
+
+    pub fn load() -> LoadVoice {
+        Box::new(|| Ok(Box::new(Self)))
+    }
 }
 
 impl Voice for FakeVoice {
@@ -66,6 +72,11 @@ impl Voice for FakeVoice {
         let mut word = text.len();
         if out(Part::Samples(&[0; LETTER * 2])).is_break() || text == Self::MUTE {
             return Ok(());
+        }
+        if text == Self::HANGS {
+            loop {
+                thread::park();
+            }
         }
         if text == Self::FAILS {
             return Err("the fake voice fails".into());
