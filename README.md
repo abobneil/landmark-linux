@@ -35,6 +35,8 @@ People who are not technical, people who have recently lost their sight and peop
 - No computer's firmware speaks today, so installing Headland needs a sighted person once, to change firmware settings.
 - Headland runs only apps written for it. Its own browser, email and document apps will be built one at a time, and until they exist Headland will not replace the computer you use now.
 
+Faults and gaps we already know about are in the [list of known limits](docs/known-limits.md).
+
 ## How it is built
 
 Headland's code is written and reviewed by AI agents, directed by a sighted designer, and tested by a blind expert before every release. No human reviews the code.
