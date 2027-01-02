@@ -107,4 +107,4 @@ The rig asks the laptop for the time all through a test and trusts the fastest a
 
 - The sound is taken from the HDMI port. The laptop's own speakers and headphone socket are not tested.
 - It shows that the sound is that of the right words, not that they are pleasant or easy to understand. That is for a blind tester to judge.
-- The picture on the screen is saved but not checked.
+- A picture of the screen is saved but not checked. The rig only looks whether the screen is on and whether it shows a caption.

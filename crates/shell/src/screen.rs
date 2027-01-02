@@ -237,11 +237,13 @@ impl State {
             self.drawn = None;
             memory.draw(picture, &wanted.1, || self.may_draw())?;
             self.drawn = Some(wanted);
+            self.complained = false;
         }
         Ok(())
     }
 
-    /// Without a screen everything else goes on. One line in the log is enough.
+    /// Without a screen everything else goes on. One line in the log is enough
+    /// until drawing works again.
     fn report(&mut self, result: io::Result<()>) {
         if let Err(problem) = result
             && !std::mem::replace(&mut self.complained, true)
