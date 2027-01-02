@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from . import RigError, capture, delay, limits, sound
 from .keyboard import traced_names
 from .script import ACTIONS
-from .target import Clock, Trace
+from .target import Clock, Trace, Watch
 
 LIMIT = 0.5          # seconds from a key press (or the end of the last speech) to the next sound
 RESTART_LIMIT = 5.0
@@ -41,6 +41,8 @@ class Group:
     utterances: list = field(default_factory=list)
     keys: list = field(default_factory=list)
     screen_problems: list = field(default_factory=list)  # (line, text)
+    watch: object = None  # saw the screen from before the action on, if it has to be off
+    done: bool = False    # everything that was expected came and was looked at
 
 
 @dataclass
@@ -139,6 +141,16 @@ def word_problems(group):
     return problems
 
 
+def watch_problems(group):
+    """The screen has to be off before the words begin, because they may say so."""
+    begun = [u.there["started"] for u in group.utterances if "started" in u.there]
+    if not group.watch or not begun:
+        return []
+    line = next(s.line for s in group.expected if s.text == "the screen off")
+    problem = group.watch.problem(begun[-1])
+    return [(line, problem)] if problem else []
+
+
 class Runner:
     def __init__(self, target, keyboard, settings):
         self.target, self.keyboard, self.settings = target, keyboard, settings
@@ -156,7 +168,7 @@ class Runner:
         if any(s.kind == "key to sound" or s.key_limit for s in test.steps) and not self.bench:
             self.bench = delay.measure(self.target, self.keyboard, self.settings)
         self._prepare_references(test.steps, before)  # now, so that the laptop is idle while it is listened to
-        self.target.choose_settings(test.settings)
+        self.target.prepare(test.settings)
         try:
             recorder = capture.Recorder(self.settings["HEADLAND_KVM_AUDIO"])
             if groups[0].action.kind == "restart computer":
@@ -171,6 +183,8 @@ class Runner:
                 clock = Clock(self.target)
                 boot_note = ""
             for group in groups:
+                if any(s.text == "the screen off" for s in group.expected) and group.action.kind != "restart computer":
+                    group.watch = Watch(self.target)
                 if group.action.kind == "restart shell":
                     cut = any(s.kind == "sound" and s.interrupted for s in group.expected)
                     group.began = group.at = self.target.restart_shell(wait=not cut)
@@ -181,13 +195,19 @@ class Runner:
                     group.began, group.at = self.keyboard.press(group.action.text)
                 elif group.action.kind == "type":
                     group.began, group.at = self.keyboard.type(group.action.text)
-                if not self._pace(group, trace, clock, recorder):
+                group.done = self._pace(group, trace, clock, recorder)
+                if group.watch:
+                    group.watch.stop()
+                if not group.done:
                     break
             time.sleep(0.3)
             clock.check()
             trace.finish()
         finally:
             recording = recorder.stop() if recorder else None
+            for group in groups:
+                if group.watch:
+                    group.watch.stop()
             if clock:
                 clock.stop()
             if trace:
@@ -204,10 +224,11 @@ class Runner:
         if boot_note:
             result.notes.append(boot_note)
         self._judge(result, groups, trace, recording, clock, origin, before)
-        left = [g for g in groups if not g.at]
+        left = [g for g in groups if not g.done]
         if left and not result.failures:
             # Everything came in the end, but too late for the test to wait for it.
-            result.failures.append(f"line {left[0].action.line}: never reached, the shell took too long before it")
+            result.failures.append(f"line {left[0].action.line}: not all that comes after this could be checked, "
+                                   "the shell took too long")
         if result.failures and not capture.screenshot(self.settings["HEADLAND_KVM_VIDEO"], keep("screen.png")):
             result.notes.append("no screenshot: the KVM's video is busy or missing")
         return result
@@ -232,8 +253,8 @@ class Runner:
         wanted = [s for s in group.expected if s.kind == "expect"]
         self.manner.update({s.kind: int(s.text) for s in group.expected if s.kind in ("rate", "pitch")})
         for step in group.expected:
-            if step.kind == "rest":
-                return self._rest(trace, clock)
+            if step.kind == "rest" and not self._rest(trace, clock):
+                return False
             if step.kind == "sound" and step.interrupted:
                 return self._into_sound(recorder, group.at, step.limit or LIMIT)
         quiet = max([SETTLE] + [s.limit for s in group.expected if s.kind == "silence"])
@@ -319,7 +340,7 @@ class Runner:
                 if traced != wanted:
                     fail(group.action.line, f"{group.action.text} was pressed: the trace should say {quote(wanted)}, "
                                             f"it says {quote(traced) or 'nothing'}")
-            problems = word_problems(group) + group.screen_problems
+            problems = word_problems(group) + group.screen_problems + watch_problems(group)
             for line, text in problems:
                 fail(line, text)
             if problems or result.failures:
@@ -431,6 +452,9 @@ class Runner:
                     if max(map(abs, heard[a:b]), default=0) >= sound.AUDIBLE:
                         fail(step.line, f'"{item.text}" was heard on this sound device')
                         return
+                    late = started - reference_time
+                    if late > limit:
+                        fail(step.line, f'too slow: "{item.text}" began after {late:.2f} s, the limit is {limit:.2f} s')
                     # The device before it may still play the sound that says: wait.
                     explained.append((position(group.at), position(group.at + SIGNAL)))
                     previous_end, first_sound = b, False

@@ -131,8 +131,8 @@ def main():
     results = Path(options.results)
     results.mkdir(parents=True, exist_ok=True)
     report = Report(results, options.keep)
-    lock = keyboard = target = runner = None
-    installed = False
+    lock = keyboard = laptop = runner = None
+    changed = False
     sockets = tempfile.mkdtemp(prefix="rig-")
     ok = False
     code = 2
@@ -140,16 +140,17 @@ def main():
         tests = [] if options.remove_stand_in else read_tests(options.tests or sorted((HERE / "tests").glob("*.test")))
         lock = take_lock(Path(settings["HEADLAND_RIG_LOCK"]).expanduser())
         real = settings["HEADLAND_SERVICE"]
-        if options.prove or options.remove_stand_in:
-            settings.update(standin.SETTINGS)
-        target = Target(settings, sockets)
+        laptop = target = Target(settings, sockets)
         if options.remove_stand_in:
             standin.remove(target)
+            target.put_back()
             target.root(f"if systemctl is-enabled -q {real}; then systemctl start {real}; fi")
             print("The stand-in is gone from the laptop, and the real shell runs if it is installed.")
             return 0
+        changed = True
+        laptop.note_before()
         if options.prove:
-            installed = True
+            target = Target(settings | standin.SETTINGS, sockets)
             standin.install(target, HERE / "standin", settings["HEADLAND_AUDIO_DEVICE"], real)
         report.version = target.version()
         report.say(f"Testing the program with the checksum {report.version}.")
@@ -178,26 +179,25 @@ def main():
         report.say(f"RIG PROBLEM: {error}")
         report.finish()
     finally:
-        # Whatever happened, the real shell runs again at the end, and at its beginning.
+        # Whatever happened, the laptop is as it was at the end, and the real shell at its beginning.
         for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, lambda *_: None)  # a second Ctrl+C must not break this off
         for last_try in (False, True):
             try:
-                if installed:
-                    standin.remove(target)
-                elif runner:
-                    target.restore_settings()
-                    target.restart_shell()
+                if changed:
+                    if options.prove:
+                        standin.remove(laptop)
+                    laptop.put_back()
                 break
             except RigError as error:
-                target.disconnect()  # the next try connects anew
+                laptop.disconnect()  # the next try connects anew
                 if last_try:
                     print(f"RIG PROBLEM: the laptop is not as it was. Use --remove-stand-in. {error}")
                     code = 2
         if keyboard:
             keyboard.close()
-        if target:
-            target.disconnect()
+        if laptop:
+            laptop.disconnect()
         shutil.rmtree(sockets, ignore_errors=True)
         if lock:
             lock.close()

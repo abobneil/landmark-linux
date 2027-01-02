@@ -54,6 +54,14 @@ OOMScoreAdjust=-900
 # The shell needs a console, a sound card, a screen and nothing else.
 User=headland
 SupplementaryGroups=audio video
+DevicePolicy=closed
+DeviceAllow=/dev/tty1 rw
+# Sound, framebuffers and displays, by the numbers that Linux gives them for
+# good. systemd knows their names only once the drivers are there, and a sound
+# device may also be plugged in later.
+DeviceAllow=char-116 rw
+DeviceAllow=char-29 rw
+DeviceAllow=char-226 rw
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 ProtectSystem=strict
