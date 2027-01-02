@@ -22,3 +22,7 @@ speech is now 150 words a minute
 expect "150 words a minute"
 press Up
 expect "Notes, 1 of 4"
+# The speed stays after a restart, and the other tests count on the usual one.
+press Insert+Control+Up
+speech is now 175 words a minute
+expect "175 words a minute"
