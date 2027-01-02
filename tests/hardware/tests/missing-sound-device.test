@@ -1,0 +1,24 @@
+Test: A sound device that is gone gives way to the computer's own
+# The person chose headphones that are not there any more. After 3 seconds Headland plays on the device
+# of the computer's own setting, and that is the one to go back to from then on.
+Settings: sound_device=plughw:Gone,0, heard_device=plughw:Gone,0
+
+restart Headland
+expect a sound within 8 seconds
+expect failure of "Headland. Launcher. Notes, 1 of 4."
+expect "Your sound device does not play. This is another one. Launcher, list. Notes, 1 of 4." within 10 seconds
+press s
+expect "Settings, 2 of 4"
+press Enter
+expect "Settings. Speech rate, 175 words a minute, 1 of 7."
+press End
+expect "Screen at startup, on, 7 of 7"
+press Up
+expect "Sound device, not connected, 6 of 7"
+press Enter
+expect "Sound device, not connected. Enter to keep. Escape to cancel."
+press Right
+expect unheard "Speakers or headphones. If you hear these words clearly, press Enter." within 5 seconds
+expect "No key was pressed. Back to Screen." within 15 seconds
+press Insert+Tab
+expect "Settings, list, opened from Launcher. Sound device, not connected, 6 of 7."

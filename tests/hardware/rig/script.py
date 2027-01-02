@@ -119,7 +119,7 @@ def parse(source, path=""):
         if line.startswith("Settings:"):
             if steps:
                 raise ScriptError(f"{where}: the settings come before the first step")
-            pairs = [pair.strip().partition("=") for pair in line[9:].split(",")]
+            pairs = [pair.strip().partition("=") for pair in re.split(r",\s", line[9:])]
             if line[9:].strip() == "none":
                 settings = None
             elif all(separator and value for _, separator, value in pairs):
