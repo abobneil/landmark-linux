@@ -16,7 +16,7 @@ use headland_shell::preferences::Preferences;
 use headland_shell::saved::Saved;
 use headland_shell::session::Session;
 use headland_shell::settings::{Keeper, Settings};
-use headland_shell::shell::{Event, Machine, Shell};
+use headland_shell::shell::{Event, LAST_WORDS, Machine, Shell};
 use headland_speech::fake::{Device, FakeSound, FakeVoice, TempFolder, devices};
 use headland_speech::{Health, Sound, Speaker, Trace};
 
@@ -152,7 +152,7 @@ impl<'a> Rig<'a> {
     }
 
     fn take(&mut self, event: Event) {
-        assert_eq!(self.shell.take(event), ControlFlow::Continue(()));
+        self.shell.take(event);
     }
 
     fn press(&mut self, code: u16) {
@@ -703,14 +703,10 @@ fn a_very_short_stay_at_another_console_is_a_return() {
 fn a_failed_shut_down_is_announced() {
     let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
-    rig.press(END);
-    rig.press(ENTER);
-    rig.press(DOWN);
-    let end = rig.shell.take(Event::Key {
-        code: ENTER,
-        down: true,
-    });
-    assert_eq!(end, ControlFlow::Break(()));
+    rig.ask_to_shut_down();
+    // This is done again and again. The note has to stay.
+    rig.shell.keep_position();
+    rig.shuts_down();
     assert_eq!(rig.texts("finished").last().unwrap(), "Shutting down");
     drop(rig);
     assert!(after_shell(&folder, "10", "exit 1"));
@@ -1440,20 +1436,163 @@ fn says_before_it_shuts_down_if_the_settings_were_not_saved() {
         }
         let mut rig = Rig::start(&folder, Device::Playing, true);
         press_all(&mut rig, &[INSERT, CONTROL, UP]);
-        // The shell never gets to know what the writer says.
-        for code in [END, ENTER, DOWN] {
-            rig.press(code);
-        }
-        let end = rig.shell.take(Event::Key {
-            code: ENTER,
-            down: true,
-        });
-        assert_eq!(end, ControlFlow::Break(()));
+        rig.ask_to_shut_down();
+        rig.shuts_down();
         let heard = rig.sound.heard();
         let words = if works { "Shutting down" } else { NOT_SAVED };
         assert!(heard.ends_with(words), "{heard}");
         assert!(heard.contains("Shutting down"));
     }
+}
+
+// Shutting down.
+
+impl Rig<'_> {
+    fn ask_to_shut_down(&mut self) {
+        for code in [ESCAPE, ESCAPE, ESCAPE, END, ENTER, DOWN, ENTER] {
+            self.press(code);
+        }
+        assert!(self.shell.is_ending());
+    }
+
+    /// Lets the shell hear of everything that happens, so many seconds later,
+    /// until the computer would be shut down or that time is over.
+    fn is_over_in(&mut self, time: Duration, later: u64) -> bool {
+        let end = Instant::now() + time;
+        while !self.shell.is_over() && Instant::now() < end {
+            if let Ok(event) = self.returns.recv_timeout(Duration::from_millis(1)) {
+                self.take(event);
+            }
+            self.after(later);
+        }
+        self.shell.is_over()
+    }
+
+    fn shuts_down(&mut self) {
+        // Less than it takes to give up.
+        assert!(self.is_over_in(Duration::from_secs(4), 0));
+    }
+}
+
+const SHORT: Duration = Duration::from_millis(30);
+
+/// A shell that shuts down and has to say that the settings were not saved.
+fn with_last_words(folder: &TempFolder) -> Rig<'_> {
+    std::fs::create_dir(folder.join("settings.new")).unwrap();
+    let mut rig = Rig::start(folder, Device::Playing, true);
+    rig.hears(GREETING);
+    press_all(&mut rig, &[INSERT, CONTROL, UP]);
+    rig
+}
+
+#[test]
+fn the_last_words_are_said_again_if_they_were_lost() {
+    let folder = TempFolder::new();
+    let mut rig = with_last_words(&folder);
+    let hold = rig.sound.hold_words("Shutting down. Your".len() + BUFFER);
+    rig.ask_to_shut_down();
+    assert!(!rig.is_over_in(SHORT, 0));
+    hold.wait();
+    rig.sound.set(Device::Absent);
+    drop(hold);
+    assert!(!rig.is_over_in(SHORT, 4));
+    rig.sound.set(Device::Playing);
+    rig.shuts_down();
+    rig.hears(&format!("Shutting down. {NOT_SAVED}"));
+}
+
+#[test]
+fn the_last_words_wait_for_another_sound_device() {
+    let folder = TempFolder::new();
+    let mut rig = with_last_words(&folder);
+    rig.change_setting(5);
+    rig.hears(&format!(
+        "Sound device, Speakers or headphones. Enter to keep. Escape to cancel. {NOT_SAVED}"
+    ));
+    rig.press(RIGHT);
+    rig.change_device(OTHER);
+    // Back to the first one, and it does not play yet.
+    rig.ask_to_shut_down();
+    assert!(rig.shell.speaker().is_changing());
+    rig.shuts_down();
+    assert!(rig.sound.heard().ends_with(NOT_SAVED));
+    assert_eq!(rig.sound.name(), USUAL);
+}
+
+#[test]
+fn without_sound_it_shuts_down_after_a_while() {
+    let folder = TempFolder::new();
+    let mut rig = with_last_words(&folder);
+    rig.without_sound();
+    rig.ask_to_shut_down();
+    assert!(!rig.is_over_in(SHORT, 0));
+    assert!(!rig.is_over_in(SHORT, 4));
+    assert!(rig.is_over_in(SHORT, 6));
+}
+
+#[test]
+fn with_nothing_to_tell_it_does_not_wait_for_sound() {
+    for is_changing in [true, false] {
+        let folder = TempFolder::new();
+        let mut rig = Rig::start(&folder, Device::Playing, true);
+        rig.hears(GREETING);
+        if is_changing {
+            rig.change_setting(5);
+            rig.press(RIGHT);
+            rig.change_device(OTHER);
+        }
+        rig.without_sound();
+        rig.ask_to_shut_down();
+        assert!(rig.is_over_in(SHORT * 10, 0));
+    }
+}
+
+#[test]
+fn it_shuts_down_although_the_sound_is_lost_again_and_again() {
+    let folder = TempFolder::new();
+    let mut rig = with_last_words(&folder);
+    rig.ask_to_shut_down();
+    let most = LAST_WORDS.as_secs();
+    for seconds in (0..=most).step_by(4) {
+        rig.without_sound();
+        let _hold = rig
+            .sound
+            .hold_words("Shutting down. Your settings".len() + BUFFER);
+        rig.with_sound();
+        let is_over = rig.is_over_in(SHORT, seconds);
+        assert_eq!(is_over, seconds == most, "after {seconds} seconds");
+    }
+}
+
+#[test]
+fn it_shuts_down_although_speech_has_failed() {
+    let folder = TempFolder::new();
+    let mut rig = with_last_words(&folder);
+    rig.sound.set(Device::RunsDryAfter(3));
+    rig.ask_to_shut_down();
+    rig.shuts_down();
+    assert!(rig.ends());
+}
+
+#[test]
+fn nothing_else_cuts_the_last_words_short() {
+    let folder = TempFolder::new();
+    let mut rig = with_last_words(&folder);
+    rig.ask_to_shut_down();
+    rig.press(DOWN);
+    rig.take(Event::Left);
+    assert_eq!(rig.screen(), (true, false));
+    rig.shuts_down();
+    assert!(
+        rig.texts("cancelled")
+            .iter()
+            .all(|words| words != "Shutting down")
+    );
+    assert!(
+        rig.sound
+            .heard()
+            .ends_with(&format!("Shutting down{NOT_SAVED}"))
+    );
 }
 
 // What the person must get.
@@ -1726,9 +1865,12 @@ impl Chance<'_> {
             }
             _ => {}
         }
-        let result = self.rig.shell.take(event);
+        self.rig.shell.take(event);
         self.look();
-        result
+        if self.rig.shell.is_ending() {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
     }
 
     /// Lets so many seconds go by, for the shell.
@@ -2025,25 +2167,73 @@ impl Chance<'_> {
     fn was_told(&self, which: impl Fn(&str) -> bool) {
         let heard = self.heard();
         for (message, since) in self.owed.iter().filter(|(message, _)| which(message)) {
-            assert!(heard[*since..].contains(message), "not heard: {message}");
+            // It may have been at its last letters when it became true again.
+            let heard = &heard[since.saturating_sub(message.len())..];
+            assert!(heard.contains(message), "not heard: {message}");
         }
     }
 
-    /// The shell has ended because the person wants to shut down.
-    fn is_over(&mut self) {
-        self.coming.extend(self.rig.returns.try_iter());
-        let is_lost = |event: &Event| matches!(event, Event::SoundReturned(_));
-        let speaker = self.rig.shell.speaker();
-        let can_speak = self.plugged.contains(&speaker.device())
-            && !speaker.is_changing()
-            && speaker.health() == Health::Working
-            && !self.coming.iter().any(is_lost)
-            && self.rig.sound.name() == speaker.device();
+    /// The person wants to shut down.
+    fn shuts_down(&mut self) {
+        self.done.push("shuts down".into());
+        let began = self.heard().len();
+        if self.below(2) == 0 {
+            // In the middle of it another device has to be found.
+            let known = self.known_devices();
+            let device = self.one_of(&known);
+            self.plug_in_only(&[device]);
+        }
+        let devices = self.rig.shell.speaker().devices().to_vec();
+        let can_hear = self
+            .plugged
+            .iter()
+            .any(|name| devices.contains(&(*name).into()));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !self.rig.shell.is_over() {
+            assert!(Instant::now() < deadline, "it does not end");
+            let _ = self.hear_of(usize::MAX);
+            self.wait(if can_hear { 0 } else { 6 });
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // What counts is what is on the disk in the end.
+        self.forgive(NOT_SAVED);
         let file = Settings::load(Some(self.rig.folder));
         let kept = self.rig.shell.preferences().kept().clone();
-        if can_speak && kept != self.kept_at_first && kept != file {
-            assert!(self.heard().contains(NOT_SAVED), "not heard: {NOT_SAVED}");
+        if kept != self.kept_at_first && kept != file {
+            self.owed.push((NOT_SAVED.into(), began));
         }
+        if can_hear {
+            self.was_told(|_| true);
+        }
+        self.starts_again(&file);
+    }
+
+    /// The next day, only one of the devices is there that the person knows.
+    fn starts_again(&mut self, file: &Settings) {
+        let known = |name: &&str| {
+            let is = |device: &Option<String>| device.as_deref() == Some(name);
+            *name == USUAL || is(&file.sound_device) || is(&file.heard_device)
+        };
+        let known: Vec<_> = DEVICES.iter().copied().filter(known).collect();
+        let device = self.one_of(&known);
+        self.done.push(format!("starts again with {device}"));
+        // These do not last until then.
+        for note in ["device", "position"] {
+            let _ = std::fs::remove_file(self.rig.folder.join(note));
+        }
+        let sound = FakeSound::new(Device::Playing);
+        for name in DEVICES {
+            sound.unplug(name);
+        }
+        sound.plug_in(device);
+        self.rig = Rig::start_on(self.rig.folder, sound, true);
+        self.owed.clear();
+        self.coming.clear();
+        self.screen_asked = 0;
+        self.screen_on = true;
+        self.other_device = None;
+        self.plugged = vec![device];
+        self.until_heard_on(device);
     }
 }
 
@@ -2108,10 +2298,16 @@ fn leave_it_to_chance(seed: u64) {
     chance.look();
     for _ in 0..30 {
         if chance.go_on().is_break() {
-            return chance.is_over();
+            return chance.shuts_down();
         }
     }
     chance.settles();
+    if chance
+        .press(&[ESCAPE, ESCAPE, ESCAPE, END, ENTER, DOWN, ENTER])
+        .is_break()
+    {
+        chance.shuts_down();
+    }
 }
 
 #[test]

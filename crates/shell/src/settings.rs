@@ -15,7 +15,6 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
 
 use headland_speech::alsa::AlsaSound;
 
@@ -284,18 +283,12 @@ impl Keeper {
         }
     }
 
-    /// Waits until everything is on the disk. Answers whether it is there.
-    /// Nothing can be saved after that.
-    pub fn finish(&mut self, at_most: Duration) -> bool {
-        let Some((sender, writer)) = self.writer.take() else {
-            return true;
-        };
-        drop(sender);
-        let deadline = Instant::now() + at_most;
-        while !writer.is_finished() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(1));
-        }
-        writer.is_finished() && writer.join().unwrap_or(false)
+    /// Nothing can be saved after this. If there was anything to save, the
+    /// thread ends once it is done, with whether the last settings are on the
+    /// disk.
+    pub fn finish(&mut self) -> Option<JoinHandle<bool>> {
+        self.folder = None;
+        self.writer.take().map(|(_, writer)| writer)
     }
 }
 
@@ -334,12 +327,14 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    const SOON: Duration = Duration::from_secs(5);
+    fn finish(keeper: &mut Keeper) -> bool {
+        keeper.finish().unwrap().join().unwrap()
+    }
 
     fn save(folder: &Path, settings: &Settings) {
         let mut keeper = Keeper::new(Some(folder), |worked| assert!(worked));
         keeper.save(settings);
-        assert!(keeper.finish(SOON));
+        assert!(finish(&mut keeper));
     }
 
     #[test]
@@ -439,7 +434,7 @@ mod tests {
             settings.rate = rate;
             keeper.save(&settings);
         }
-        assert!(keeper.finish(SOON));
+        assert!(finish(&mut keeper));
         assert_eq!(Settings::load(Some(&folder)).rate, RATE.highest);
     }
 
@@ -453,7 +448,7 @@ mod tests {
             count.fetch_add(1, Ordering::SeqCst);
         });
         keeper.save(&Settings::default());
-        assert!(!keeper.finish(SOON));
+        assert!(!finish(&mut keeper));
         assert_eq!(failures.load(Ordering::SeqCst), 1);
     }
 }

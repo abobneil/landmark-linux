@@ -147,17 +147,23 @@ fn main() {
 
     let started = Instant::now();
     loop {
-        match inbox.recv_timeout(Duration::from_millis(500)) {
-            Ok(event) => {
-                if shell.take(event).is_break() {
-                    exit(SHUT_DOWN);
-                }
-            }
+        // The computer shuts down as soon as the last words were heard.
+        let at_most = if shell.is_ending() { 1 } else { 500 };
+        match inbox.recv_timeout(Duration::from_millis(at_most)) {
+            Ok(event) => shell.take(event),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => exit(1),
         }
         shell.tick(Instant::now());
-        let health = shell.speaker().health();
+        if shell.is_over() {
+            exit(SHUT_DOWN);
+        }
+        // The end has limits of its own. Starting again would undo it.
+        let health = if shell.is_ending() {
+            Health::Working
+        } else {
+            shell.speaker().health()
+        };
         if health == Health::Broken {
             eprintln!("speech fails again and again");
             exit(1);

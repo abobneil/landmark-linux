@@ -52,6 +52,12 @@ impl Messages {
         self.0.iter().any(|message| message.text == text)
     }
 
+    /// Whether the person has heard them all.
+    pub fn is_empty(&mut self) -> bool {
+        self.0.retain(|message| !message.was_heard());
+        self.0.is_empty()
+    }
+
     /// Nothing more will be heard of what was said so far.
     pub fn speech_ended(&mut self) {
         self.0.retain(|message| !message.was_heard());
@@ -73,5 +79,47 @@ impl Messages {
                 message.said = Some((progress.clone(), start + message.text.len()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::ControlFlow;
+    use std::time::Duration;
+
+    use headland_speech::espeak::Espeak;
+    use headland_speech::{Manner, Part, SAMPLE_RATE, Voice};
+
+    use super::*;
+    use crate::settings::RATE;
+    use crate::shell::LAST_WORDS;
+
+    #[test]
+    fn all_messages_fit_in_the_last_words() {
+        let words = [
+            "Shutting down.",
+            RESTARTED,
+            OTHER_DEVICE,
+            NOT_SAVED,
+            SCREEN_NOT_ON,
+            SCREEN_NOT_OFF,
+        ];
+        let manner = Manner {
+            words_per_minute: RATE.lowest,
+            ..Manner::default()
+        };
+        let mut samples = 0;
+        let mut count = |part: Part| {
+            if let Part::Samples(more) = part {
+                samples += more.len();
+            }
+            ControlFlow::Continue(())
+        };
+        let mut voice = Espeak::load("en-us").unwrap();
+        voice.speak(&words.join(" "), manner, &mut count).unwrap();
+        let time = Duration::from_secs_f64(samples as f64 / f64::from(SAMPLE_RATE));
+        println!("{time:?}");
+        // With a pause in which there is no sound.
+        assert!(time + Duration::from_secs(5) < LAST_WORDS, "{time:?}");
     }
 }

@@ -662,7 +662,7 @@ impl World {
             } if !self.away.get() => self.wanted.set(!self.wanted.get()),
             _ => {}
         }
-        let _ = self.shell.borrow_mut().take(event);
+        self.shell.borrow_mut().take(event);
         self.listen();
         true
     }

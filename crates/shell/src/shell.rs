@@ -1,8 +1,8 @@
 //! What the shell does with each thing that happens.
 
 use std::cell::Ref;
-use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use headland_speech::alsa::SoundDevice;
@@ -26,6 +26,14 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 /// How long another text console has to come to the front.
 const SWITCH_TIME: Duration = Duration::from_secs(1);
+
+/// While the computer is to shut down, something has to be heard at least this
+/// often. The disk has as long to save the settings.
+const QUIET: Duration = Duration::from_secs(5);
+
+/// The computer shuts down after this time in any case. At the slowest rate all
+/// messages together take 21 seconds, and a loss of sound may come between.
+pub const LAST_WORDS: Duration = Duration::from_secs(28);
 
 /// The parts of the computer the shell acts on, apart from sound.
 pub trait Machine {
@@ -92,6 +100,21 @@ pub struct Shell<M> {
     /// The first words in the shell's own console. They wait if the person is
     /// at another one.
     greeting: Option<fn(&mut Session) -> String>,
+    ending: Option<Ending>,
+}
+
+/// The person wants to shut down. It waits for what they must hear before.
+struct Ending {
+    /// What the shell said to it.
+    words: String,
+    since: Instant,
+    /// As long as it writes the settings.
+    writer: Option<JoinHandle<bool>>,
+    /// All that was said since. Together they tell whether anything is heard.
+    spoken: Vec<Arc<Progress>>,
+    reached: usize,
+    last_heard: Instant,
+    is_over: bool,
 }
 
 impl<M: Machine> Shell<M> {
@@ -139,6 +162,7 @@ impl<M: Machine> Shell<M> {
             progress: Arc::default(),
             said_on: String::new(),
             greeting: Some(greeting),
+            ending: None,
         };
         shell.session.light.start(in_front, Instant::now());
         shell.ask_screen();
@@ -173,8 +197,18 @@ impl<M: Machine> Shell<M> {
 
     /// Notes the position as one that is safe to come back to.
     pub fn keep_position(&mut self) {
-        let shutting_down = self.messages.contains(SHUT_DOWN_FAILED);
+        let shutting_down = self.ending.is_some() || self.messages.contains(SHUT_DOWN_FAILED);
         self.saved.keep(&self.session.save(), shutting_down);
+    }
+
+    /// Whether the person wants to shut down. It waits for what they must hear.
+    pub fn is_ending(&self) -> bool {
+        self.ending.is_some()
+    }
+
+    /// Whether the computer should be shut down now.
+    pub fn is_over(&self) -> bool {
+        self.ending.as_ref().is_some_and(|ending| ending.is_over)
     }
 
     /// To be called often: some things happen because nothing else does.
@@ -202,14 +236,47 @@ impl<M: Machine> Shell<M> {
             self.say(&words);
         }
         self.follow_preferences();
+        self.end(now);
     }
 
-    /// Breaks when the computer should be shut down.
-    pub fn take(&mut self, event: Event) -> ControlFlow<()> {
+    /// Looks whether there is anything left to wait for before the computer
+    /// shuts down.
+    fn end(&mut self, now: Instant) {
+        let Some(mut ending) = self.ending.take() else {
+            return;
+        };
+        let reached = ending.spoken.iter().map(|words| words.reached()).sum();
+        if reached != ending.reached {
+            ending.reached = reached;
+            ending.last_heard = now;
+        }
+        let is_quiet = |ending: &Ending| now.saturating_duration_since(ending.last_heard) > QUIET;
+        let gives_up = is_quiet(&ending);
+        let writer = &mut ending.writer;
+        if let Some(writer) = writer.take_if(|writer| gives_up || writer.is_finished()) {
+            if writer.is_finished() && writer.join().unwrap_or(false) {
+                self.messages.remove(NOT_SAVED);
+            } else {
+                // This gets its own time.
+                ending.last_heard = now;
+                self.tell(NOT_SAVED);
+                ending.spoken.push(self.progress.clone());
+            }
+        }
+        // Only a message is worth waiting for a sound device.
+        let is_silent = self.speaker.is_changing() || self.progress.is_over();
+        let was_told = ending.writer.is_none() && is_silent && self.messages.is_empty();
+        ending.is_over = was_told
+            || is_quiet(&ending)
+            || now.saturating_duration_since(ending.since) > LAST_WORDS
+            || self.speaker.health() == Health::Broken;
+        self.ending = Some(ending);
+    }
+
+    pub fn take(&mut self, event: Event) {
         self.note_what_was_heard();
-        let result = self.handle(event);
+        self.handle(event);
         self.follow_preferences();
-        result
     }
 
     /// A sound device counts only if words were played on that very one.
@@ -219,11 +286,17 @@ impl<M: Machine> Shell<M> {
         }
     }
 
-    fn handle(&mut self, event: Event) -> ControlFlow<()> {
+    fn handle(&mut self, event: Event) {
         match event {
+            // Too late for keys, and what comes of the settings is in `end`.
+            Event::Key { .. } | Event::SettingsSaved { .. } if self.ending.is_some() => {}
+            // The words of the end are the same everywhere.
+            Event::Left | Event::Returned if self.ending.is_some() => {
+                self.show_own_console(event == Event::Returned);
+            }
             // Typed before the switch, or meant for the other console.
             Event::Key { .. } if self.away => {}
-            Event::Key { code, down } => return self.key(code, down),
+            Event::Key { code, down } => self.key(code, down),
             // Only one of the two may come, and late. Keys that were down are
             // let go at the other console in any case.
             Event::Left | Event::Returned => {
@@ -242,7 +315,6 @@ impl<M: Machine> Shell<M> {
             },
             Event::SoundReturned(returned) => self.sound_returned(&returned),
         }
-        ControlFlow::Continue(())
     }
 
     fn sound_returned(&mut self, returned: &Returned) {
@@ -264,6 +336,9 @@ impl<M: Machine> Shell<M> {
         self.session.plays_on(here);
         self.follow_preferences();
         if let Some(words) = waiting {
+            self.say(&words);
+        } else if let Some(ending) = &self.ending {
+            let words = ending.words.clone();
             self.say(&words);
         } else if changed {
             // The person stopped the words, but not these.
@@ -302,9 +377,9 @@ impl<M: Machine> Shell<M> {
         self.say(&words);
     }
 
-    fn key(&mut self, code: u16, down: bool) -> ControlFlow<()> {
+    fn key(&mut self, code: u16, down: bool) {
         let Some(press) = self.keyboard.change(code, down) else {
-            return ControlFlow::Continue(());
+            return;
         };
         // No place takes a secret yet. Once one does, its keys must not be traced.
         self.speaker.trace().key(&press.name());
@@ -312,15 +387,15 @@ impl<M: Machine> Shell<M> {
         let reaction = self.session.press(&press);
         if reaction.effect == Some(Effect::Pause) {
             self.speaker.pause_or_go_on();
-            return ControlFlow::Continue(());
+            return;
         }
         self.stop_speech();
         if reaction.effect == Some(Effect::ShutDown) {
             // This is another try.
             self.messages.remove(SHUT_DOWN_FAILED);
         }
-        if let Some(words) = reaction.say {
-            self.say(&words);
+        if let Some(words) = &reaction.say {
+            self.say(words);
         }
         match reaction.effect {
             None | Some(Effect::Pause) => self.keep_position(),
@@ -339,15 +414,20 @@ impl<M: Machine> Shell<M> {
                 self.going_to = Some((number, Instant::now() + SWITCH_TIME));
             }
             Some(Effect::ShutDown) => {
-                self.saved.keep(&self.session.save(), true);
-                if !self.keeper.finish(Duration::from_secs(5)) {
-                    self.tell(NOT_SAVED);
-                }
-                self.speaker.wait(Duration::from_secs(5));
-                return ControlFlow::Break(());
+                self.going_to = None;
+                let now = Instant::now();
+                self.ending = Some(Ending {
+                    words: reaction.say.unwrap_or_default(),
+                    since: now,
+                    writer: self.keeper.finish(),
+                    spoken: vec![self.progress.clone()],
+                    reached: 0,
+                    last_heard: now,
+                    is_over: false,
+                });
+                self.keep_position();
             }
         }
-        ControlFlow::Continue(())
     }
 
     /// Hands over what changed in the preferences: the devices to the speaker,
@@ -463,6 +543,9 @@ impl<M: Machine> Shell<M> {
             self.messages.were_said(&words, &progress);
             progress
         };
+        if let Some(ending) = &mut self.ending {
+            ending.spoken.push(self.progress.clone());
+        }
         self.draw();
     }
 
