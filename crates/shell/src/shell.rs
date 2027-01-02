@@ -72,8 +72,10 @@ pub struct Shell<M> {
     kept: Settings,
     /// The device that the speaker plays on or goes to.
     device: String,
-    /// Whether the speaker is on its way to another device. Words wait for it.
+    /// Whether the speaker is on its way to another device.
     changing_device: bool,
+    /// The words that wait for it.
+    waiting: Option<String>,
     last_key: Instant,
     messages: Messages,
     /// How far the last words were heard.
@@ -133,6 +135,7 @@ impl<M: Machine> Shell<M> {
             kept,
             device,
             changing_device: false,
+            waiting: None,
             last_key: Instant::now(),
             messages,
             progress: Arc::default(),
@@ -223,6 +226,7 @@ impl<M: Machine> Shell<M> {
                 self.messages.speech_ended();
                 let before = std::mem::replace(&mut self.device, returned.device);
                 let changed = std::mem::take(&mut self.changing_device);
+                let waiting = self.waiting.take();
                 let (has_failed, is_wanted) = {
                     let preferences = self.session.preferences();
                     let is_other = self.device != preferences.sounding_device();
@@ -242,10 +246,11 @@ impl<M: Machine> Shell<M> {
                 } else if self.device != before {
                     self.messages.add(OTHER_DEVICE);
                 }
-                if changed {
-                    // The words that waited for the device.
-                    let words = self.session.last_words().to_string();
+                if let Some(words) = waiting {
                     self.say(&words);
+                } else if changed {
+                    // The person stopped the words, but not these.
+                    self.tell_the_rest();
                 } else if !self.away {
                     let words = self.session.where_am_i();
                     self.say_after_messages(&words);
@@ -344,6 +349,7 @@ impl<M: Machine> Shell<M> {
 
     fn stop_speech(&mut self) {
         self.speaker.stop();
+        self.waiting = None;
         self.messages.speech_ended();
     }
 
@@ -352,29 +358,43 @@ impl<M: Machine> Shell<M> {
         self.messages.add(message);
         // Otherwise it comes with the words that are said then.
         if !self.away && !self.changing_device {
-            let words = self.messages.missing_in("");
-            if !words.is_empty() {
-                self.speak(words);
-            }
+            self.tell_the_rest();
+        }
+    }
+
+    fn tell_the_rest(&mut self) {
+        let words = self.messages.missing_in("");
+        if !words.is_empty() {
+            self.speak(words);
         }
     }
 
     /// Says words, and then what the person still has to get.
     fn say(&mut self, words: &str) {
-        let messages = self.messages.missing_in(words);
+        let messages = self.messages_for(words);
         self.speak(spoken::both(words, &messages));
     }
 
     /// For words about where the person is. What happened explains them.
     fn say_after_messages(&mut self, words: &str) {
-        let messages = self.messages.missing_in(words);
+        let messages = self.messages_for(words);
         self.speak(spoken::both(&messages, words));
+    }
+
+    /// Words that wait for a device get them later.
+    fn messages_for(&self, words: &str) -> String {
+        if self.changing_device {
+            return String::new();
+        }
+        self.messages.missing_in(words)
     }
 
     /// Speaks first, then draws.
     fn speak(&mut self, words: String) {
         self.session.said(&words);
         self.progress = if self.changing_device {
+            let before = self.waiting.take().unwrap_or_default();
+            self.waiting = Some(spoken::both(&before, &words));
             Arc::default()
         } else {
             let progress = self.speaker.say(&words, self.session.manner());

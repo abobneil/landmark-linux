@@ -1012,6 +1012,42 @@ fn says_so_if_the_chosen_sound_device_is_gone() {
 }
 
 #[test]
+fn a_stop_drops_words_that_wait_for_a_device() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.change_setting(5);
+    rig.hears("Sound device, Speakers or headphones. Enter to keep. Escape to cancel.");
+    rig.press(RIGHT);
+    rig.take(settings_saved(false));
+    rig.press(CONTROL);
+    rig.change_device(OTHER);
+    rig.hears(NOT_SAVED);
+    let count = rig.texts("queued").len();
+    rig.press(RIGHT);
+    rig.press(CONTROL);
+    rig.press(LEFT);
+    rig.press(CONTROL);
+    rig.change_device(OTHER);
+    rig.settle();
+    assert_eq!(rig.texts("queued").len(), count);
+    // Nobody has to guess how this ends.
+    rig.after(11);
+    rig.change_device(USUAL);
+    rig.hears("No key was pressed. Back to Speakers or headphones.");
+}
+
+#[test]
+fn what_happens_meanwhile_does_not_replace_the_words_for_a_new_device() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.change_setting(5);
+    rig.press(RIGHT);
+    rig.take(screen_off(true));
+    rig.change_device(OTHER);
+    rig.hears("Screen. If you hear these words clearly, press Enter. Screen off.");
+}
+
+#[test]
 fn nobody_is_left_silent_while_any_device_plays() {
     let folder = TempFolder::new();
     let missing = FakeSound::MISSING;
