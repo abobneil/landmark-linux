@@ -115,7 +115,7 @@ pub enum FirstSound {
     /// Begins once at most. Words come next if it is lost, because only words
     /// show whether the person hears anything. The first `stop` cuts it short.
     Chime(Vec<i16>),
-    /// Is played until it was heard, unless a voice is ready before.
+    /// Is played until it was heard, unless a voice is ready before it begins.
     Signal(Signal),
 }
 
@@ -406,6 +406,7 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
         };
         let mut chime = chime.chunks(PIECE);
         let whole = chime.len();
+        let mut has_begun = false;
         loop {
             let voice = self.voices.iter().position(Worker::is_ready);
             self.shared
@@ -433,9 +434,10 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
                 self.output.play(piece)
             } else if !self.is_any_voice_left() {
                 self.report_failure(failure_sound)
-            } else if voice.is_none()
+            } else if (has_begun || voice.is_none())
                 && let Some(Signal { sound, .. }) = &signal
             {
+                has_begun = true;
                 let played = self.play_whole(sound);
                 if played.is_ok()
                     && let Some(signal) = signal.take()
@@ -1017,6 +1019,43 @@ mod tests {
             };
             until("health", || rig.speaker.health() == health);
             assert_eq!(rig.told.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    fn a_signal_that_has_begun_is_owed_although_a_voice_is_ready() {
+        for begins in [true, false] {
+            let gate = Arc::new(Mutex::new(()));
+            let hold = gate.lock().unwrap();
+            let voice_gate = gate.clone();
+            let voice: LoadVoice = Box::new(move || {
+                drop(voice_gate.lock().unwrap());
+                Ok(Box::new(FakeVoice))
+            });
+            let sound = FakeSound::new(Device::Absent);
+            let piece = sound.hold_words(15);
+            let mut rig = Rig::with_first_sound(sound, vec![voice], FirstSound::Signal);
+            if begins {
+                rig.sound.set(Device::Playing);
+                piece.wait();
+                rig.sound.set(Device::Absent);
+            }
+            drop(piece);
+            drop(hold);
+            until("voice", || rig.health() == Health::NoDevice);
+            rig.sound.set(Device::Playing);
+            if begins {
+                until("return", || rig.returns() == 1);
+                rig.hear_of_return();
+            }
+            rig.speaker.say("a", Manner::default());
+            rig.speaker.wait(LONG);
+            assert!(rig.sound.heard().ends_with('a'));
+            assert_eq!(rig.told.load(Ordering::SeqCst), u64::from(begins));
+            let mut heard = rig.sound.heard_samples();
+            heard.retain(|sample| *sample == FAILURE);
+            let whole = if begins { PIECE * 30 } else { 0 };
+            assert!((whole..=whole * 3 / 2).contains(&heard.len()));
         }
     }
 
