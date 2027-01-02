@@ -17,16 +17,63 @@ use std::path::Path;
 use headland_shell::drawing::{Color, Layout};
 use headland_shell::picture::Picture;
 
-/// The memory of the picture, and how dots are written there.
-pub struct Memory {
-    file: File,
-    pub about: About,
+use crate::console;
+
+/// What the screen thread needs of the computer.
+pub trait Display: Send + Sync + 'static {
+    /// Screens that are off for as long as this exists.
+    type Off: Send;
+
+    fn shape(&self) -> io::Result<Shape>;
+
+    /// Ends early and answers false once `may_go_on` says no.
+    fn draw(
+        &self,
+        picture: &Picture,
+        caption: &[String],
+        may_go_on: &dyn Fn() -> bool,
+    ) -> io::Result<bool>;
+
+    /// Makes all of the memory black, also what no screen shows now. Ends early
+    /// like `draw`. Otherwise answers which memory it was.
+    fn blacken(&self, may_go_on: &dyn Fn() -> bool) -> io::Result<Option<Shape>>;
+
+    /// Turns the built-in panel off, and with `others` every other screen.
+    fn turn_off(&self, others: bool) -> io::Result<Self::Off>;
+
+    /// Turns the screens off that `turn_off` left on.
+    fn turn_off_others(&self, off: &Self::Off) -> io::Result<()>;
+
+    /// Asks the kernel once more to light the screens.
+    fn light(&self);
+
+    /// The screens that are plugged in. Empty if that cannot be found out.
+    fn plugged_in(&self) -> Vec<Plugged>;
+
+    /// Whether the shell now plays its sound on something that is not a screen.
+    fn sound_is_elsewhere(&self) -> bool;
+
+    /// Returns once the kernel is done with bringing a console to the front.
+    fn wait_for_switch(&self);
 }
 
-/// Changes when the real display driver takes over or the size does.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Plugged {
+    pub name: String,
+    pub is_on: bool,
+    pub is_panel: bool,
+}
+
+/// What the kernel says about the memory of the picture. Changes when the real
+/// display driver takes over or the size does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shape {
+    variable: Variable,
+    fixed: Fixed,
+}
+
+/// How dots are written to the memory.
 pub struct About {
-    driver: [u8; 16],
     pub width: usize,
     pub height: usize,
     /// Where the first dot is, and how far apart lines are, in bytes.
@@ -41,10 +88,12 @@ pub struct About {
 // From linux/fb.h.
 const FBIOGET_VSCREENINFO: libc::c_ulong = 0x4600;
 const FBIOGET_FSCREENINFO: libc::c_ulong = 0x4602;
+const PACKED_PIXELS: u32 = 0;
+const TRUE_COLOR: u32 = 2;
 
 /// `struct fb_var_screeninfo`, as far as it is needed.
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Variable {
     width: u32,
     height: u32,
@@ -53,106 +102,216 @@ struct Variable {
     top: u32,
     bits: u32,
     grayscale: u32,
-    /// Red, green and blue: the lowest bit, how many bits, and the order.
+    /// Red, green and blue: the lowest bit, how many bits, and whether they are
+    /// in the other order.
     channels: [[u32; 3]; 3],
     rest: [u32; 23],
 }
 
 /// `struct fb_fix_screeninfo`.
 #[repr(C)]
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Fixed {
     driver: [u8; 16],
     start: libc::c_ulong,
     size: u32,
-    kinds: [u32; 3],
+    kind: u32,
+    kind_detail: u32,
+    visual: u32,
     steps: [u16; 3],
     line: u32,
     registers: libc::c_ulong,
     rest: [u32; 4],
 }
 
-impl Memory {
-    pub fn open() -> io::Result<Self> {
-        let file = File::options().write(true).open("/dev/fb0")?;
-        let (mut variable, mut fixed) = (Variable::default(), Fixed::default());
-        // SAFETY: both have the size of the kernel's own structs.
-        unsafe {
-            call(&file, FBIOGET_VSCREENINFO, &mut variable)?;
-            call(&file, FBIOGET_FSCREENINFO, &mut fixed)?;
+impl Shape {
+    /// Only for what is known to come out right. No picture is better than a
+    /// wrong one.
+    pub fn about(&self) -> io::Result<About> {
+        let (variable, fixed) = (&self.variable, &self.fixed);
+        let size = |number: u32| number as usize;
+        let dot = size(variable.bits) / 8;
+        let line = size(fixed.line);
+        let right = size(variable.left) + size(variable.width);
+        let bottom = size(variable.top) + size(variable.height);
+        let mut used = 0_u64;
+        let are_channels_known = variable.channels.iter().all(|[lowest, bits, other_order]| {
+            if !(1..=8).contains(bits) || *lowest >= variable.bits || *other_order != 0 {
+                return false;
+            }
+            let mask = ((1_u64 << bits) - 1) << lowest;
+            let is_free = used & mask == 0;
+            used |= mask;
+            is_free
+        });
+        let is_known = matches!(variable.bits, 16 | 24 | 32)
+            && are_channels_known
+            && used >> variable.bits == 0
+            && variable.grayscale == 0
+            && (fixed.kind, fixed.visual) == (PACKED_PIXELS, TRUE_COLOR);
+        let fits = variable.width > 0
+            && variable.height > 0
+            && right <= size(variable.virtual_size[0])
+            && bottom <= size(variable.virtual_size[1])
+            && right * dot <= line
+            && bottom * line <= size(fixed.size);
+        if !(is_known && fits) {
+            return Err(io::Error::other(
+                "the memory has a layout that is not known",
+            ));
         }
-        let dot = variable.bits as usize / 8;
-        if !(2..=4).contains(&dot) {
-            return Err(io::Error::other(format!("{} bits a dot", variable.bits)));
-        }
-        let line = fixed.line as usize;
-        let about = About {
-            driver: fixed.driver,
-            width: variable.width as usize,
-            height: variable.height as usize,
-            start: variable.top as usize * line + variable.left as usize * dot,
+        Ok(About {
+            width: size(variable.width),
+            height: size(variable.height),
+            start: size(variable.top) * line + size(variable.left) * dot,
             line,
             dot,
             colors: Color::ALL.map(|color| {
                 let mut value = 0;
                 for (light, [lowest, bits, _]) in color.light().into_iter().zip(variable.channels) {
-                    value |= u32::from(light) >> 8_u32.saturating_sub(bits) << lowest;
+                    value |= u32::from(light) >> (8 - bits) << lowest;
                 }
                 value.to_le_bytes()
             }),
-        };
-        Ok(Self { file, about })
+        })
     }
 
-    /// Ends early, without an error, once `may_go_on` says no.
-    pub fn draw(
+    /// A usual one, for tests.
+    #[cfg(test)]
+    pub fn of(width: u32, height: u32) -> Self {
+        Self {
+            variable: Variable {
+                width,
+                height,
+                virtual_size: [width, height],
+                bits: 32,
+                channels: [[16, 8, 0], [8, 8, 0], [0, 8, 0]],
+                ..Variable::default()
+            },
+            fixed: Fixed {
+                size: width * height * 4,
+                visual: TRUE_COLOR,
+                line: width * 4,
+                ..Fixed::default()
+            },
+        }
+    }
+}
+
+/// The memory of the picture.
+struct Memory {
+    file: File,
+    shape: Shape,
+}
+
+impl Memory {
+    fn open() -> io::Result<Self> {
+        let file = File::options().write(true).open("/dev/fb0")?;
+        let mut shape = Shape::default();
+        // SAFETY: both have the size of the kernel's own structs.
+        unsafe {
+            call(&file, FBIOGET_VSCREENINFO, &mut shape.variable)?;
+            call(&file, FBIOGET_FSCREENINFO, &mut shape.fixed)?;
+        }
+        Ok(Self { file, shape })
+    }
+
+    fn draw(
         &self,
         picture: &Picture,
         caption: &[String],
-        may_go_on: impl Fn() -> bool,
-    ) -> io::Result<()> {
-        let about = &self.about;
+        may_go_on: &dyn Fn() -> bool,
+    ) -> io::Result<bool> {
+        let about = self.shape.about()?;
         let mut bytes = Vec::with_capacity(about.width * about.dot);
         let drawing = Layout::new(about.width, about.height).draw(picture, caption);
         let done = drawing.lines(|y, line| {
+            if !may_go_on() {
+                return Err(None);
+            }
             bytes.clear();
             for color in line {
                 bytes.extend_from_slice(&about.colors[*color as usize][..about.dot]);
             }
-            self.write(y, &bytes, &may_go_on)
+            let place = about.start + y * about.line;
+            self.file.write_all_at(&bytes, place as u64).map_err(Some)
         });
-        done.or_else(Stop::into_result)
-    }
-
-    pub fn blacken(&self, may_go_on: impl Fn() -> bool) -> io::Result<()> {
-        let black = vec![0; self.about.width * self.about.dot];
-        (0..self.about.height)
-            .try_for_each(|y| self.write(y, &black, &may_go_on))
-            .or_else(Stop::into_result)
-    }
-
-    fn write(&self, y: usize, bytes: &[u8], may_go_on: &impl Fn() -> bool) -> Result<(), Stop> {
-        if !may_go_on() {
-            return Err(Stop::Wanted);
+        match done {
+            Ok(()) => Ok(true),
+            Err(None) => Ok(false),
+            Err(Some(problem)) => Err(problem),
         }
-        let place = self.about.start + y * self.about.line;
-        self.file
-            .write_all_at(bytes, place as u64)
-            .map_err(Stop::Problem)
+    }
+
+    /// Needs no known layout: in all of them zero is black, and nothing is left
+    /// to be read.
+    fn blacken(&self, may_go_on: &dyn Fn() -> bool) -> io::Result<bool> {
+        let black = [0; 8192];
+        let size = u64::from(self.shape.fixed.size);
+        if size == 0 {
+            return Err(io::Error::other("the memory has no size"));
+        }
+        let mut place = 0;
+        while place < size {
+            if !may_go_on() {
+                return Ok(false);
+            }
+            let count = black.len().min((size - place) as usize);
+            self.file.write_all_at(&black[..count], place)?;
+            place += count as u64;
+        }
+        Ok(true)
     }
 }
 
-enum Stop {
-    Wanted,
-    Problem(io::Error),
-}
+/// The display of this computer.
+pub struct Computer;
 
-impl Stop {
-    fn into_result(self) -> io::Result<()> {
-        match self {
-            Self::Wanted => Ok(()),
-            Self::Problem(problem) => Err(problem),
-        }
+impl Display for Computer {
+    type Off = Off;
+
+    fn shape(&self) -> io::Result<Shape> {
+        Ok(Memory::open()?.shape)
+    }
+
+    fn draw(
+        &self,
+        picture: &Picture,
+        caption: &[String],
+        may_go_on: &dyn Fn() -> bool,
+    ) -> io::Result<bool> {
+        Memory::open()?.draw(picture, caption, may_go_on)
+    }
+
+    fn blacken(&self, may_go_on: &dyn Fn() -> bool) -> io::Result<Option<Shape>> {
+        let memory = Memory::open()?;
+        let is_black = memory.blacken(may_go_on)?;
+        Ok(is_black.then_some(memory.shape))
+    }
+
+    fn turn_off(&self, others: bool) -> io::Result<Off> {
+        Off::new(others)
+    }
+
+    fn turn_off_others(&self, off: &Off) -> io::Result<()> {
+        off.cards.iter().try_for_each(|card| turn_off(card, true))
+    }
+
+    fn light(&self) {
+        // The kernel lights the screens each time the last one lets go of them.
+        let _ = cards().map(drop);
+    }
+
+    fn plugged_in(&self) -> Vec<Plugged> {
+        plugged_in()
+    }
+
+    fn sound_is_elsewhere(&self) -> bool {
+        sound_is_elsewhere()
+    }
+
+    fn wait_for_switch(&self) {
+        console::wait_for_switch();
     }
 }
 
@@ -226,32 +385,27 @@ pub struct Off {
 }
 
 impl Off {
-    /// Turns the built-in panel off, and with `others` every other screen.
-    /// Returns once they are without power, which takes most of a second.
-    pub fn new(others: bool) -> io::Result<Self> {
-        let mut cards = Vec::new();
-        for entry in fs::read_dir("/dev/dri")? {
-            let entry = entry?;
-            if !entry.file_name().as_encoded_bytes().starts_with(b"card") {
-                continue;
-            }
-            let card = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(entry.path())?;
-            turn_off(&card, others)?;
-            cards.push(card);
-        }
-        if cards.is_empty() {
-            return Err(io::Error::other("there is no display driver"));
-        }
+    /// Returns once the screens are without power, which takes most of a second.
+    fn new(others: bool) -> io::Result<Self> {
+        let cards = cards()?;
+        cards.iter().try_for_each(|card| turn_off(card, others))?;
         Ok(Self { cards })
     }
+}
 
-    /// Turns the screens off that `new` left on.
-    pub fn others(&self) -> io::Result<()> {
-        self.cards.iter().try_for_each(|card| turn_off(card, true))
+fn cards() -> io::Result<Vec<File>> {
+    let mut cards = Vec::new();
+    for entry in fs::read_dir("/dev/dri")? {
+        let entry = entry?;
+        if entry.file_name().as_encoded_bytes().starts_with(b"card") {
+            let card = OpenOptions::new().read(true).write(true).open(entry.path());
+            cards.push(card?);
+        }
     }
+    if cards.is_empty() {
+        return Err(io::Error::other("there is no display driver"));
+    }
+    Ok(cards)
 }
 
 fn turn_off(card: &File, others: bool) -> io::Result<()> {
@@ -326,24 +480,29 @@ pub fn check(result: libc::c_int) -> io::Result<()> {
     }
 }
 
-/// The screens that are plugged in, and whether each has power. Empty if that
-/// cannot be found out.
-pub fn plugged_in() -> Vec<(String, bool)> {
+fn plugged_in() -> Vec<Plugged> {
     let read = |path: &Path, name| fs::read_to_string(path.join(name)).unwrap_or_default();
     let mut screens: Vec<_> = folders("/sys/class/drm")
         .filter(|path| read(path, "status").trim() == "connected")
         .map(|path| {
-            let on = read(&path, "enabled").trim() == "enabled";
-            (path.to_string_lossy().into_owned(), on)
+            let name = path.to_string_lossy().into_owned();
+            Plugged {
+                is_on: read(&path, "enabled").trim() == "enabled",
+                // The names of the kinds in `is_panel`.
+                is_panel: ["-LVDS-", "-eDP-", "-DSI-"]
+                    .iter()
+                    .any(|kind| name.contains(kind)),
+                name,
+            }
         })
         .collect();
-    screens.sort();
+    screens.sort_by(|one, other| one.name.cmp(&other.name));
     screens
 }
 
-/// Whether the shell now plays its sound on something that is not a screen. If
-/// not, a screen may be needed for it: turned off, it would be silent too.
-pub fn sound_is_elsewhere() -> bool {
+/// If not, a screen may be needed for the sound: turned off, it would be silent
+/// too.
+fn sound_is_elsewhere() -> bool {
     folders("/proc/asound")
         .filter(|card| card.to_string_lossy().starts_with("/proc/asound/card"))
         .flat_map(folders)
@@ -376,6 +535,7 @@ fn folders(path: impl AsRef<Path>) -> impl Iterator<Item = std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use headland_speech::fake::TempFolder;
 
     #[test]
     fn the_structs_have_the_sizes_of_the_kernel() {
@@ -385,5 +545,76 @@ mod tests {
         assert_eq!(size_of::<Pipe>(), 104);
         // As in the C headers: DRM_IOCTL_MODE_SETCRTC.
         assert_eq!(drm::<Pipe>(DRM_SET_CRTC), 0xC068_64A2);
+    }
+
+    #[test]
+    fn nothing_of_a_picture_is_left_in_the_memory() {
+        let folder = TempFolder::new();
+        let path = folder.join("memory");
+        let file = File::create_new(&path).unwrap();
+        let mut memory = Memory {
+            file,
+            shape: Shape::of(1920, 1080),
+        };
+        let caption = ["Settings, 2 of 4".into()];
+        let picture = Picture::new(&place(), 0, &[]);
+        assert!(memory.draw(&picture, &caption, &|| true).unwrap());
+        assert!(fs::read(&path).unwrap().iter().any(|byte| *byte != 0));
+        // A smaller screen is plugged in, and the memory stays.
+        (memory.shape.variable.width, memory.shape.variable.height) = (1280, 720);
+        assert!(memory.blacken(&|| true).unwrap());
+        let left = fs::read(&path).unwrap();
+        assert_eq!(left.len(), 1920 * 1080 * 4);
+        assert!(left.iter().all(|byte| *byte == 0));
+    }
+
+    fn place() -> headland_structure::Place {
+        headland_structure::Place {
+            name: "Launcher".into(),
+            content: headland_structure::Content::Document(vec!["Notes".into()]),
+        }
+    }
+
+    #[test]
+    fn draws_only_in_a_memory_that_it_knows() {
+        let usual = Shape::of(1920, 1080);
+        let about = usual.about().unwrap();
+        assert_eq!((about.start, about.line, about.dot), (0, 7680, 4));
+        assert_eq!(about.colors[Color::Yellow as usize], [0, 255, 255, 0]);
+        // The second half of a memory with lines that are longer than the screen.
+        let mut second = usual.clone();
+        second.variable.top = 1080;
+        second.variable.virtual_size = [2048, 2160];
+        second.fixed.line = 8192;
+        second.fixed.size = 8192 * 2160;
+        assert_eq!(second.about().unwrap().start, 8192 * 1080);
+        // 16 bits, as on small boards.
+        let mut small = usual.clone();
+        small.variable.bits = 16;
+        small.variable.channels = [[11, 5, 0], [5, 6, 0], [0, 5, 0]];
+        assert_eq!(
+            small.about().unwrap().colors[Color::White as usize][..2],
+            [255, 255]
+        );
+
+        let changes: [fn(&mut Shape); 12] = [
+            |shape| shape.variable.channels = [[20, 10, 0], [10, 10, 0], [0, 10, 0]],
+            |shape| shape.variable.channels[1][0] = 12,
+            |shape| shape.variable.channels[0][0] = 28,
+            |shape| shape.variable.channels[2][2] = 1,
+            |shape| shape.variable.bits = 8,
+            |shape| shape.variable.grayscale = 1,
+            |shape| shape.variable.width = 0,
+            |shape| shape.variable.top = 1,
+            |shape| shape.fixed.visual = 3,
+            |shape| shape.fixed.kind = 1,
+            |shape| shape.fixed.line = 7676,
+            |shape| shape.fixed.size -= 1,
+        ];
+        for (number, change) in changes.iter().enumerate() {
+            let mut shape = usual.clone();
+            change(&mut shape);
+            assert!(shape.about().is_err(), "change {number}");
+        }
     }
 }

@@ -15,7 +15,7 @@ use headland_shell::captions::Caption;
 use headland_shell::picture::Picture;
 use headland_shell::shell::{Event, Machine};
 
-use crate::display::check;
+use crate::display::{Computer, check};
 use crate::screen::Screen;
 
 // From linux/kd.h and linux/vt.h.
@@ -77,7 +77,7 @@ impl Console {
         Ok(Self {
             number,
             in_front,
-            screen: Screen::start(screen_on, in_front, events),
+            screen: Screen::start(Computer, screen_on, in_front, events),
         })
     }
 
@@ -122,7 +122,7 @@ impl Machine for Console {
         };
         // Nothing may be drawn over the other console, not even the rest of a
         // picture that is being drawn now.
-        self.screen.hold();
+        self.screen.in_front(false);
         switch().map_err(|error| {
             self.screen.in_front(true);
             error.to_string()
