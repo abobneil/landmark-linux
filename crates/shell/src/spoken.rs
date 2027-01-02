@@ -3,6 +3,8 @@
 
 use headland_structure::{Content, Place};
 
+use crate::commands::Hint;
+
 /// Joins phrases into one utterance. One phrase stands alone without a full
 /// stop; several become sentences.
 pub fn sentences(phrases: &[&str]) -> String {
@@ -64,55 +66,12 @@ pub fn where_am_i(place: &Place, cursor: usize, parent: Option<&Place>) -> Strin
     sentences(&phrases.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-/// A key and what it does here.
-pub struct Hint {
-    pub keys: &'static str,
-    pub does: String,
-}
-
-/// What can be done in this place, most useful first.
-pub fn hints(place: &Place, cursor: usize, can_go_back: bool) -> Vec<Hint> {
-    let mut hints = Vec::new();
-    let mut add = |keys, does: &str| {
-        hints.push(Hint {
-            keys,
-            does: does.into(),
-        })
-    };
-    if let Some(enter) = place.content.enter(cursor) {
-        add("Enter", enter);
-    }
-    match place.content {
-        Content::List(_) | Content::Form(_) => {
-            add("Up or Down", "move");
-            add("Home or End", "first or last");
-            add("A letter", "next one that starts with it");
-        }
-        Content::Document(_) => {
-            add("Up or Down", "previous or next paragraph");
-            add("Home or End", "first or last paragraph");
-        }
-    }
-    if can_go_back {
-        add("Escape", "go back");
-    }
-    hints
-}
-
-/// The commands that work in every place.
-const EVERYWHERE: &str = "Everywhere: Control, stop speaking. \
-    Insert or Caps Lock is the command key. \
-    Command Tab, where am I. \
-    Command H, or F1, what can I do here. \
-    Command R, repeat. \
-    Command Control Up or Down, faster or slower.";
-
-pub fn what_can_i_do(place: &Place, cursor: usize, can_go_back: bool) -> String {
-    let mut phrases: Vec<String> = hints(place, cursor, can_go_back)
+/// What the person can do here: "Enter, open Notes. Up or Down, move."
+pub fn hints(hints: &[Hint]) -> String {
+    let phrases: Vec<String> = hints
         .iter()
         .map(|hint| format!("{}, {}", hint.keys, hint.does))
         .collect();
-    phrases.push(EVERYWHERE.into());
     sentences(&phrases.iter().map(String::as_str).collect::<Vec<_>>())
 }
 

@@ -11,7 +11,6 @@ use crate::keys::Keyboard;
 use crate::picture::Picture;
 use crate::saved::{Saved, Start};
 use crate::session::{Effect, Session};
-use crate::spoken;
 
 /// The parts of the computer the shell acts on, apart from sound.
 pub trait Machine {
@@ -212,7 +211,7 @@ impl<M: Machine> Shell<M> {
         self.heard = self.speaker.say(words, self.session.rate());
         let place = self.session.place();
         let cursor = self.session.cursor();
-        let hints = spoken::hints(&place, cursor, self.session.can_go_back());
+        let hints = self.session.hints();
         self.machine
             .show(Picture::new(&place, cursor, &hints, words));
     }

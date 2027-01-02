@@ -2,7 +2,8 @@
 
 use headland_structure::{App, Next, Place};
 
-use crate::keys::{Key, Press};
+use crate::commands::{self, Action, Hint, Input, Request, Scope};
+use crate::keys::{Press, character_name};
 use crate::spoken;
 
 /// Words a minute.
@@ -64,7 +65,18 @@ impl Session {
         self.top().cursor
     }
 
-    pub fn can_go_back(&self) -> bool {
+    fn scope(&self) -> Scope {
+        Scope::of(&self.place())
+    }
+
+    /// The keys of this place.
+    pub fn hints(&self) -> Vec<Hint> {
+        let place = self.place();
+        let enter = place.content.enter(self.cursor());
+        commands::hints(Scope::of(&place), enter, self.can_go_back())
+    }
+
+    fn can_go_back(&self) -> bool {
         self.open.len() > 1
     }
 
@@ -107,7 +119,18 @@ impl Session {
     }
 
     pub fn press(&mut self, press: &Press) -> Reaction {
-        let reaction = self.react(press);
+        let Some((_, action)) = commands::find(press, self.scope()) else {
+            return Reaction::default();
+        };
+        self.perform(Request {
+            action,
+            from: Input::Keyboard,
+        })
+    }
+
+    /// Does what the person asked for, however they asked.
+    pub fn perform(&mut self, request: Request) -> Reaction {
+        let reaction = self.react(request.action);
         if let Some(words) = &reaction.say {
             self.last_words.clone_from(words);
         }
@@ -120,45 +143,32 @@ impl Session {
         self.remember(words)
     }
 
-    fn react(&mut self, press: &Press) -> Reaction {
-        let held = (press.command.is_some(), press.control, press.alt);
-        let say = match (held, press.key) {
-            ((true, false, false), Key::Tab) => self.where_am_i(),
-            ((true, false, false), Key::Character('h'))
-            | ((false, false, false), Key::Function(1)) => {
-                spoken::what_can_i_do(&self.place(), self.cursor(), self.can_go_back())
-            }
-            ((true, false, false), Key::Character('r')) => self.last_words.clone(),
-            ((true, true, false), Key::Up) => self.change_rate(true),
-            ((true, true, false), Key::Down) => self.change_rate(false),
-            ((false, true, true), Key::Function(number @ 1..=6)) => {
-                return self.go_to_console(number);
-            }
-            ((false, false, false), key) => return self.move_or_choose(key),
-            _ => return Reaction::default(),
-        };
-        Reaction::say(say)
-    }
-
-    fn move_or_choose(&mut self, key: Key) -> Reaction {
-        let place = self.place();
+    fn react(&mut self, action: Action) -> Reaction {
         let cursor = self.cursor();
-        let last = place.content.len().saturating_sub(1);
-        Reaction::say(match key {
-            Key::Up if cursor == 0 => self.at_the_end("Top"),
-            Key::Down if cursor == last => self.at_the_end("Bottom"),
-            Key::Up => self.move_to(cursor - 1),
-            Key::Down => self.move_to(cursor + 1),
-            Key::Home => self.move_to(0),
-            Key::End => self.move_to(last),
-            Key::Character(letter) => self.jump_to(letter),
-            Key::Enter => match place.content.id(cursor) {
+        let last = self.place().content.len().saturating_sub(1);
+        Reaction::say(match action {
+            Action::Previous if cursor == 0 => "Top".into(),
+            Action::Next if cursor == last => "Bottom".into(),
+            Action::Previous => self.move_to(cursor - 1),
+            Action::Next => self.move_to(cursor + 1),
+            Action::First => self.move_to(0),
+            Action::Last => self.move_to(last),
+            Action::JumpTo(letter) => self.jump_to(letter),
+            Action::Choose => match self.place().content.id(cursor) {
                 Some(id) => return self.choose(id),
                 None => "Nothing to choose here".into(),
             },
-            Key::Escape if self.can_go_back() => self.go_back(),
-            Key::Escape => spoken::sentences(&["Already in the first place", &self.arrival()]),
-            _ => return Reaction::default(),
+            Action::Back if self.can_go_back() => self.go_back(),
+            Action::Back => spoken::sentences(&["Already in the first place", &self.arrival()]),
+            Action::WhereAmI => self.where_am_i(),
+            Action::WhatCanIDo => spoken::hints(&self.hints()),
+            Action::Repeat if self.last_words.is_empty() => "Nothing to repeat".into(),
+            Action::Repeat => self.last_words.clone(),
+            Action::Faster => self.change_rate(true),
+            Action::Slower => self.change_rate(false),
+            Action::Console(number) => return self.go_to_console(number),
+            // Every key press stops speech, and these do nothing more.
+            Action::Stop | Action::CommandKey => return Reaction::default(),
         })
     }
 
@@ -198,11 +208,6 @@ impl Session {
         self.current()
     }
 
-    /// Says that there is nothing further, and stays.
-    fn at_the_end(&self, which: &str) -> String {
-        spoken::sentences(&[which, &self.current()])
-    }
-
     /// Goes to the next thing that starts with the letter, round past the end.
     fn jump_to(&mut self, letter: char) -> String {
         let content = self.place().content;
@@ -217,7 +222,7 @@ impl Session {
             });
         match found {
             Some(index) => self.move_to(index),
-            None => format!("Nothing starts with {}", letter.to_uppercase()),
+            None => format!("Nothing starts with {}", character_name(letter)),
         }
     }
 

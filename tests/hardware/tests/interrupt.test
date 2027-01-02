@@ -5,15 +5,15 @@ restart Headland
 expect a sound within 3 seconds
 expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
 press F1
-expect interrupted "Enter, open Notes. Up or Down, move. Home or End, first or last. A letter, next one that starts with it. Everywhere: Control, stop speaking. Insert or Caps Lock is the command key. Command Tab, where am I. Command H, or F1, what can I do here. Command R, repeat. Command Control Up or Down, faster or slower."
+expect interrupted "Enter, open Notes. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
 press Down
 expect "Settings, 2 of 4"
 press F1
-expect interrupted "Enter, open Settings. Up or Down, move. Home or End, first or last. A letter, next one that starts with it. Everywhere: Control, stop speaking. Insert or Caps Lock is the command key. Command Tab, where am I. Command H, or F1, what can I do here. Command R, repeat. Command Control Up or Down, faster or slower."
+expect interrupted "Enter, open Settings. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
 press Control
 expect silence for 2 seconds
 press F1
-expect interrupted "Enter, open Settings. Up or Down, move. Home or End, first or last. A letter, next one that starts with it. Everywhere: Control, stop speaking. Insert or Caps Lock is the command key. Command Tab, where am I. Command H, or F1, what can I do here. Command R, repeat. Command Control Up or Down, faster or slower."
+expect interrupted "Enter, open Settings. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
 press Control
 expect silence for 1 second
 press Caps Lock+Tab
@@ -21,6 +21,6 @@ expect interrupted "Launcher, list. Settings, 2 of 4."
 press Control
 expect silence for 1 second
 press Insert+H
-expect interrupted "Enter, open Settings. Up or Down, move. Home or End, first or last. A letter, next one that starts with it. Everywhere: Control, stop speaking. Insert or Caps Lock is the command key. Command Tab, where am I. Command H, or F1, what can I do here. Command R, repeat. Command Control Up or Down, faster or slower."
+expect interrupted "Enter, open Settings. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
 press Insert+Tab
 expect "Launcher, list. Settings, 2 of 4."

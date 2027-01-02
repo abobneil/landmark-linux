@@ -6,7 +6,7 @@
 
 use headland_structure::{Content, Place};
 
-use crate::spoken::Hint;
+use crate::commands::Hint;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
@@ -167,13 +167,14 @@ fn wrap(text: &str, width: usize, marker: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::{self, Scope};
     use crate::launcher::Launcher;
     use crate::spoken;
     use headland_structure::App;
 
     fn launcher(caption: &str, width: usize, height: usize) -> Vec<Row> {
         let place = Launcher.place();
-        let hints = spoken::hints(&place, 1, false);
+        let hints = commands::hints(Scope::List, place.content.enter(1), false);
         Picture::new(&place, 1, &hints, caption).rows(width, height)
     }
 
@@ -237,7 +238,7 @@ mod tests {
             content: Content::Document(vec![evil.into()]),
         };
         let hints = [Hint {
-            keys: "Enter",
+            keys: "Enter".into(),
             does: evil.into(),
         }];
         let rows = Picture::new(&place, 0, &hints, evil).rows(40, 12);
@@ -248,7 +249,7 @@ mod tests {
     #[test]
     fn the_longest_help_fits_on_a_small_console() {
         let place = Launcher.place();
-        let help = spoken::what_can_i_do(&place, 0, false);
+        let help = spoken::hints(&commands::hints(Scope::List, Some("open Notes"), true));
         let rows = Picture::new(&place, 0, &[], &help).rows(40, 12);
         let caption: Vec<&str> = rows
             .iter()

@@ -34,7 +34,7 @@ press Home
 expect "Notes, 1 of 4"
 press Down
 expect "Settings, 2 of 4"
-press Insert+R
+press Insert+X
 expect "Settings, 2 of 4"
 press Up
 expect "Notes, 1 of 4"
