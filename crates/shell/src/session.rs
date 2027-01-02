@@ -283,6 +283,9 @@ impl Session {
         if !self.screen_on {
             words = spoken::sentences(&[&words, "Screen off"]);
         }
+        if self.asking {
+            words = spoken::sentences(&[&words, QUESTION]);
+        }
         self.remember(words)
     }
 
@@ -498,6 +501,9 @@ impl Session {
     /// The speaker found sound on this device.
     pub fn plays_on(&mut self, device: &str) {
         self.change_preferences().go_to(device);
+        // The question is about the device that the person wants.
+        let is_that = self.preferences().device() == device;
+        self.asking &= is_that;
     }
 
     /// The sound device that is being tried does not play. This one does.

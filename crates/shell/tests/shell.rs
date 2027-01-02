@@ -1012,6 +1012,39 @@ fn says_so_if_the_chosen_sound_device_is_gone() {
 }
 
 #[test]
+fn the_question_about_a_device_is_said_on_that_device() {
+    let folder = TempFolder::new();
+    let missing = FakeSound::MISSING;
+    std::fs::write(folder.join("settings"), format!("sound_device={missing}")).unwrap();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.change_device(USUAL);
+    rig.press(ENTER);
+    rig.hears(
+        "Notes. This is not built yet. Press Escape to go back. \
+         Your sound device does not play. This is another one.",
+    );
+    assert!(
+        rig.returns
+            .recv_timeout(Duration::from_millis(100))
+            .is_err()
+    );
+    drop(rig);
+
+    // Here it is the right one, but the question was lost.
+    let folder = TempFolder::new();
+    std::fs::write(folder.join("settings"), "").unwrap();
+    let mut rig = Rig::start(&folder, Device::RunsDryAfter(20), true);
+    rig.until("loss", |rig| rig.texts("failed").len() == 1);
+    rig.sound.set(Device::Playing);
+    rig.settle();
+    rig.hears(&format!(
+        "{HERE} If you hear these words clearly, press Enter."
+    ));
+    rig.press(ENTER);
+    rig.saved_settings(&format!("heard_device={USUAL}\n"));
+}
+
+#[test]
 fn a_stop_drops_words_that_wait_for_a_device() {
     let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
