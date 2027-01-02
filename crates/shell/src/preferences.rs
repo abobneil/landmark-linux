@@ -72,7 +72,8 @@ pub struct Preferences {
     /// The device to play on. Not the one the person wants if that one does not
     /// play.
     playing: String,
-    /// The device that the person last heard words on.
+    /// The device that the person last heard words on. At first the one that
+    /// they confirmed last, in this run or an earlier one.
     heard: Option<String>,
     /// Whether the device that the person chose is not used at all.
     is_dropped: bool,
@@ -89,7 +90,7 @@ impl Preferences {
         let device = settings.sound_device.as_deref().unwrap_or(usual_device);
         Self {
             playing: device.into(),
-            heard: None,
+            heard: settings.heard_device.clone(),
             is_dropped: false,
             worked: settings.clone(),
             now: settings,
@@ -244,7 +245,8 @@ impl Preferences {
 
     /// Forgets the chosen device, because it kept the shell from working.
     pub fn drop_device(&mut self) {
-        self.now.sound_device = None;
+        let dropped = self.now.sound_device.take();
+        self.heard.take_if(|heard| dropped.as_ref() == Some(heard));
         self.playing.clone_from(&self.usual_device);
         self.is_dropped = true;
         self.worked.sound_device = None;

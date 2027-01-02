@@ -93,8 +93,11 @@ struct Rig<'a> {
 
 impl<'a> Rig<'a> {
     fn start(folder: &'a TempFolder, device: Device, in_front: bool) -> Self {
+        Self::start_on(folder, FakeSound::new(device), in_front)
+    }
+
+    fn start_on(folder: &'a TempFolder, sound: FakeSound, in_front: bool) -> Self {
         let trace = folder.join("trace");
-        let sound = FakeSound::new(device);
         let (send, returns) = channel();
         let mut saved = Saved::new(Some(folder));
         let mut settings = Settings::load(Some(folder));
@@ -1349,6 +1352,24 @@ fn a_trial_that_fails_leaves_the_chosen_sound_device_in_reach() {
     rig.sound.unplug(USUAL);
     rig.change_device(OTHER);
     rig.hears("Settings, list, opened from Launcher. Sound device, Screen, 6 of 7.");
+}
+
+#[test]
+fn a_restart_finds_the_sound_device_that_was_confirmed_last() {
+    let folder = TempFolder::new();
+    let missing = FakeSound::MISSING;
+    let settings = format!("sound_device={missing}\nheard_device={OTHER}");
+    std::fs::write(folder.join("settings"), settings).unwrap();
+    let sound = FakeSound::new(Device::Playing);
+    sound.unplug(USUAL);
+    let mut rig = Rig::start_on(&folder, sound, true);
+    rig.change_device(OTHER);
+    let other = "Your sound device does not play. This is another one.";
+    rig.hears(&format!("{other} {HERE}"));
+    // Nor does the way back to the first settings take it away.
+    press_all(&mut rig, &[INSERT, CONTROL, R]);
+    rig.change_device(OTHER);
+    rig.hears(&format!("Speech reset to what it was at first. {other}"));
 }
 
 #[test]
