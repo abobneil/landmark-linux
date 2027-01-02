@@ -11,6 +11,10 @@
 //! that is asked for until the shell has heard that the device is back. Then
 //! the shell says where the person is.
 //!
+//! The person can choose the device, and a choice can be wrong: unplugged, or
+//! in use by something else. If the wanted device does not play for 3 seconds,
+//! the thread tries the safe one, and then each of them in turn until one does.
+//!
 //! # When the shell is started again
 //!
 //! Two things are watched, and they have nothing to do with each other.
@@ -37,10 +41,11 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::output::{Output, PIECE, Report};
-use crate::{NoSound, Sound, SpeechEvent, Trace, Voice};
+use crate::{Manner, NoSound, Sound, SpeechEvent, Trace, Voice};
 
-/// Quieter than this is silence at the start of an utterance.
-const SILENCE: u16 = 32;
+/// Quieter than this is silence at the start of an utterance, at half of the
+/// loudest volume.
+const SILENCE: u32 = 32;
 
 /// How long the device may go without an answer. Two seconds more than the
 /// watchdog in headland-shell.service makes 10 seconds.
@@ -52,12 +57,38 @@ const FAILURES: u32 = 5;
 /// How long to wait before trying a device again.
 const RETRY: Duration = Duration::from_millis(20);
 
+/// How long the wanted device may not play before the safe one is tried. Less
+/// than it takes the watchdog, and more than a sound card needs to appear.
+const SEARCH: Duration = Duration::from_secs(3);
+
+/// The names of the device to play on, and of the one to use if that does not
+/// play. They can be the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Devices {
+    pub wanted: String,
+    pub safe: String,
+}
+
+/// Words can be heard again after they could not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Returned {
+    /// For `Speaker::returned`.
+    pub generation: u64,
+    /// Whether this is the safe device, because the wanted one does not play.
+    pub on_safe_device: bool,
+}
+
+enum Message {
+    Say(Job),
+    Use(Devices),
+}
+
 struct Job {
     id: u64,
     /// Of the sound device, as far as the shell knew.
     generation: u64,
     text: String,
-    words_per_minute: u32,
+    manner: Manner,
     heard: Arc<AtomicBool>,
 }
 
@@ -76,7 +107,7 @@ pub enum Health {
 }
 
 pub struct Speaker {
-    jobs: Sender<Job>,
+    messages: Sender<Message>,
     shared: Arc<Shared>,
     last_id: u64,
     generation: u64,
@@ -100,14 +131,15 @@ impl Speaker {
     /// cuts the first sound short.
     ///
     /// `on_return` is called each time a device that was lost plays again, and
-    /// when the voice made no sound of some words. Pass its number to
+    /// when the voice made no sound of some words. Pass its generation to
     /// `returned`, or nothing more will be heard, and say something.
     pub fn start<V: Voice + 'static, S: Sound>(
         load_voice: impl FnOnce() -> V + Send + 'static,
-        open_sound: impl FnOnce() -> S + Send + 'static,
+        open_sound: impl FnOnce(&str) -> S + Send + 'static,
+        devices: Devices,
         first_sound: impl FnOnce() -> Vec<i16> + Send + 'static,
         trace: Trace,
-        on_return: impl FnMut(u64) + Send + 'static,
+        on_return: impl FnMut(Returned) + Send + 'static,
     ) -> Self {
         let last_id = trace.last_id();
         let shared = Arc::new(Shared {
@@ -118,14 +150,18 @@ impl Speaker {
             failures: AtomicU32::new(0),
             device: Arc::default(),
         });
-        let (jobs, inbox) = channel();
+        let (messages, inbox) = channel();
         let for_player = shared.clone();
         thread::Builder::new()
             .name("speech".into())
             .spawn(move || {
                 let loading = thread::spawn(load_voice);
+                let sound = open_sound(&devices.wanted);
                 let mut player = Player {
-                    output: Output::new(open_sound(), for_player.device.clone(), on_return),
+                    output: Output::new(sound, for_player.device.clone(), on_return),
+                    devices,
+                    on_safe_device: false,
+                    last_played: Instant::now(),
                     shared: for_player,
                     inbox,
                     queue: VecDeque::new(),
@@ -134,7 +170,7 @@ impl Speaker {
             })
             .expect("no thread for speech");
         Self {
-            jobs,
+            messages,
             shared,
             last_id,
             generation: 0,
@@ -147,21 +183,27 @@ impl Speaker {
 
     /// Queues words behind anything that is still to be said. The answer turns
     /// true once the device has played them to the end.
-    pub fn say(&mut self, text: &str, words_per_minute: u32) -> Arc<AtomicBool> {
+    pub fn say(&mut self, text: &str, manner: Manner) -> Arc<AtomicBool> {
         self.last_id += 1;
         self.shared
             .trace
             .speech(SpeechEvent::Queued, self.last_id, text);
         let heard = Arc::new(AtomicBool::new(false));
         // The thread ends only by a panic, and that ends the whole process.
-        let _ = self.jobs.send(Job {
+        let _ = self.messages.send(Message::Say(Job {
             id: self.last_id,
             generation: self.generation,
             text: text.into(),
-            words_per_minute,
+            manner,
             heard: heard.clone(),
-        });
+        }));
         heard
+    }
+
+    /// Plays on another device from now on. What is said before `on_return` is
+    /// called is lost.
+    pub fn use_devices(&self, devices: Devices) {
+        let _ = self.messages.send(Message::Use(devices));
     }
 
     /// The caller knows that a lost device is back. What it says from now on
@@ -204,12 +246,16 @@ impl Speaker {
 
 struct Player<S, F> {
     output: Output<S, F>,
+    devices: Devices,
+    /// Which of them is in use.
+    on_safe_device: bool,
+    last_played: Instant,
     shared: Arc<Shared>,
-    inbox: Receiver<Job>,
+    inbox: Receiver<Message>,
     queue: VecDeque<Job>,
 }
 
-impl<S: Sound, F: FnMut(u64)> Player<S, F> {
+impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
     /// `before` is the id of the last utterance before the first one.
     fn run<V: Voice>(&mut self, loading: JoinHandle<V>, first_sound: &[i16], before: u64) {
         let mut first_sound = first_sound.chunks(PIECE);
@@ -222,7 +268,11 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
             }
             loop {
                 match self.inbox.try_recv() {
-                    Ok(job) => self.queue.push_back(job),
+                    Ok(Message::Say(job)) => self.queue.push_back(job),
+                    Ok(Message::Use(devices)) => {
+                        self.devices = devices;
+                        self.change_device(false);
+                    }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return,
                 }
@@ -240,14 +290,28 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
                 && let Some(job) = self.queue.pop_front()
             {
                 self.say(voice, &job);
+                self.last_played = Instant::now();
                 continue;
             } else {
                 self.output.idle()
             };
-            if played.is_err() {
-                thread::sleep(RETRY);
+            if played.is_ok() {
+                self.last_played = Instant::now();
+                continue;
             }
+            if self.devices.wanted != self.devices.safe && self.last_played.elapsed() > SEARCH {
+                self.change_device(!self.on_safe_device);
+            }
+            thread::sleep(RETRY);
         }
+    }
+
+    fn change_device(&mut self, to_safe_one: bool) {
+        let Devices { wanted, safe } = &self.devices;
+        self.output
+            .change(if to_safe_one { safe } else { wanted }, to_safe_one);
+        self.on_safe_device = to_safe_one;
+        self.last_played = Instant::now();
     }
 
     /// Takes words out of the queue that were stopped or that belong to a
@@ -276,11 +340,12 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
         let before = self.output.given();
         let mut started = false;
         let mut played = Ok(());
-        let spoken = voice.speak(&job.text, job.words_per_minute, &mut |mut samples| {
+        let silence = (SILENCE * job.manner.volume / 50).max(1) as u16;
+        let spoken = voice.speak(&job.text, job.manner, &mut |mut samples| {
             // Voices begin with silence that the person would have to wait
             // through.
             if !started {
-                let Some(first) = samples.iter().position(|s| s.unsigned_abs() > SILENCE) else {
+                let Some(first) = samples.iter().position(|s| s.unsigned_abs() > silence) else {
                     return self.unless_stopped(job);
                 };
                 samples = &samples[first..];
@@ -363,13 +428,12 @@ mod tests {
     use super::*;
     use crate::fake::{Device, FakeSound, FakeVoice, TempFolder};
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicUsize;
 
     struct Rig {
         speaker: Speaker,
         sound: FakeSound,
         folder: TempFolder,
-        returns: Arc<AtomicUsize>,
+        returns: Arc<Mutex<Vec<Returned>>>,
     }
 
     impl Rig {
@@ -387,19 +451,25 @@ mod tests {
             first_sound: Vec<i16>,
         ) -> Self {
             let folder = TempFolder::new();
-            let returns = Arc::new(AtomicUsize::new(0));
-            let count = returns.clone();
+            let returns = Arc::new(Mutex::new(Vec::new()));
+            let all = returns.clone();
             let speaker = Speaker::start(
                 load,
                 {
                     let sound = sound.clone();
-                    move || sound
+                    move |name| {
+                        let mut sound = sound;
+                        sound.select(name);
+                        sound
+                    }
+                },
+                Devices {
+                    wanted: FakeSound::USUAL.into(),
+                    safe: FakeSound::USUAL.into(),
                 },
                 || first_sound,
                 Trace::to_file(&folder.join("trace")).unwrap(),
-                move |_| {
-                    count.fetch_add(1, Ordering::SeqCst);
-                },
+                move |returned| all.lock().unwrap().push(returned),
             );
             Self {
                 speaker,
@@ -407,6 +477,11 @@ mod tests {
                 folder,
                 returns,
             }
+        }
+
+        /// How often words could be heard again.
+        fn returns(&self) -> usize {
+            self.returns.lock().unwrap().len()
         }
 
         /// The trace as "event id", in order.
@@ -452,8 +527,8 @@ mod tests {
     #[test]
     fn says_everything_in_order() {
         let mut rig = Rig::new(Device::Playing);
-        rig.speaker.say("abc", 175);
-        rig.speaker.say("de", 175);
+        rig.speaker.say("abc", Manner::default());
+        rig.speaker.say("de", Manner::default());
         rig.speaker.wait(LONG);
         assert_eq!(rig.sound.heard(), "abcde");
         let mut events = rig.events();
@@ -470,7 +545,7 @@ mod tests {
             ]
         );
         assert_eq!(rig.health(), Health::Working);
-        assert_eq!(rig.returns.load(Ordering::SeqCst), 0);
+        assert_eq!(rig.returns(), 0);
     }
 
     #[test]
@@ -483,10 +558,10 @@ mod tests {
             drop(voice_gate.lock().unwrap());
             FakeVoice
         });
-        rig.speaker.say("abc", 175);
-        rig.speaker.say("de", 175);
+        rig.speaker.say("abc", Manner::default());
+        rig.speaker.say("de", Manner::default());
         rig.speaker.stop();
-        rig.speaker.say("fg", 175);
+        rig.speaker.say("fg", Manner::default());
         drop(hold);
         rig.speaker.wait(LONG);
         assert_eq!(rig.sound.heard(), "fg");
@@ -510,11 +585,11 @@ mod tests {
     fn a_stop_cuts_words_short() {
         let mut rig = Rig::new(Device::Playing);
         let hold = rig.sound.hold_words(20);
-        rig.speaker.say(&"a".repeat(100), 175);
+        rig.speaker.say(&"a".repeat(100), Manner::default());
         hold.wait();
         rig.speaker.stop();
         drop(hold);
-        rig.speaker.say("b", 175);
+        rig.speaker.say("b", Manner::default());
         rig.speaker.wait(LONG);
         assert!(rig.has("cancelled 1"));
         // The piece that the device was about to take is still heard.
@@ -579,9 +654,9 @@ mod tests {
     fn fail(rig: &mut Rig, times: usize) {
         rig.sound.set(Device::RunsDryAfter(1));
         for _ in 0..times {
-            let round = rig.returns.load(Ordering::SeqCst);
-            rig.speaker.say("abc", 175);
-            until("return", || rig.returns.load(Ordering::SeqCst) > round);
+            let round = rig.returns();
+            rig.speaker.say("abc", Manner::default());
+            until("return", || rig.returns() > round);
             rig.speaker.returned(round as u64 + 1);
         }
         rig.sound.set(Device::Playing);
@@ -592,18 +667,18 @@ mod tests {
         let mut rig = Rig::new(Device::Playing);
         fail(&mut rig, 4);
         assert_eq!(rig.speaker.health(), Health::Working);
-        rig.speaker.say("a", 175);
+        rig.speaker.say("a", Manner::default());
         rig.speaker.wait(LONG);
         fail(&mut rig, 4);
         // That the device goes away is no failure, and clears none.
         let hold = rig.sound.hold_words(12);
-        rig.speaker.say(&"a".repeat(100), 175);
+        rig.speaker.say(&"a".repeat(100), Manner::default());
         hold.wait();
         rig.sound.set(Device::Absent);
         drop(hold);
         until("no device", || rig.speaker.health() == Health::NoDevice);
         rig.sound.set(Device::Playing);
-        until("return", || rig.returns.load(Ordering::SeqCst) == 9);
+        until("return", || rig.returns() == 9);
         rig.speaker.returned(9);
         assert_eq!(rig.speaker.health(), Health::Working);
         fail(&mut rig, 1);
@@ -617,7 +692,7 @@ mod tests {
             let mut rig = Rig::new(Device::Playing);
             fail(&mut rig, 4);
             let hold = rig.sound.hold_words(pieces);
-            rig.speaker.say(&"a".repeat(100), 175);
+            rig.speaker.say(&"a".repeat(100), Manner::default());
             hold.wait();
             rig.speaker.stop();
             drop(hold);
@@ -638,10 +713,10 @@ mod tests {
                 } else {
                     FakeVoice::FAILS
                 },
-                175,
+                Manner::default(),
             );
             // The shell hears of it, and its next words are the next try.
-            until("return", || rig.returns.load(Ordering::SeqCst) == round);
+            until("return", || rig.returns() == round);
         }
         assert_eq!(rig.speaker.health(), Health::Broken);
     }
@@ -652,10 +727,10 @@ mod tests {
         let hold = sound.hold_words(10);
         let tone = vec![9999; PIECE * 1000];
         let mut rig = Rig::with_first_sound(sound, || FakeVoice, tone);
-        rig.speaker.say("a", 175);
+        rig.speaker.say("a", Manner::default());
         hold.wait();
         rig.speaker.stop();
-        rig.speaker.say("b", 175);
+        rig.speaker.say("b", Manner::default());
         drop(hold);
         rig.speaker.wait(LONG);
         assert_eq!(rig.sound.heard().trim_start_matches('c'), "b");
@@ -673,13 +748,13 @@ mod tests {
         rig.sound.set(Device::Playing);
         until("working", || rig.health() == Health::Working);
         // The first time is a start, not a return.
-        assert_eq!(rig.returns.load(Ordering::SeqCst), 0);
+        assert_eq!(rig.returns(), 0);
     }
 
     #[test]
     fn the_first_words_wait_for_the_device() {
         let mut rig = Rig::new(Device::Absent);
-        rig.speaker.say("abc", 175);
+        rig.speaker.say("abc", Manner::default());
         a_while();
         assert_eq!(rig.events(), ["queued 1"]);
         rig.sound.set(Device::Playing);
@@ -691,7 +766,7 @@ mod tests {
     #[test]
     fn a_stop_works_while_the_device_is_missing() {
         let mut rig = Rig::new(Device::Absent);
-        rig.speaker.say("abc", 175);
+        rig.speaker.say("abc", Manner::default());
         // By now the thread is busy with the device.
         a_while();
         rig.speaker.stop();
@@ -712,7 +787,7 @@ mod tests {
         ] {
             let mut rig = Rig::new(Device::Playing);
             let hold = rig.sound.hold_words(20);
-            rig.speaker.say(&"a".repeat(100), 175);
+            rig.speaker.say(&"a".repeat(100), Manner::default());
             hold.wait();
             rig.sound.set(device);
             drop(hold);
@@ -722,39 +797,74 @@ mod tests {
             // Until the shell knows that the device is back, its words may be
             // out of date.
             rig.sound.set(Device::Playing);
-            until("return", || rig.returns.load(Ordering::SeqCst) == 1);
-            rig.speaker.say("b", 175);
+            until("return", || rig.returns() == 1);
+            rig.speaker.say("b", Manner::default());
             rig.speaker.wait(LONG);
             assert!(rig.has("failed 2") && !rig.has("started 2"));
 
             rig.speaker.returned(1);
-            rig.speaker.say("c", 175);
+            rig.speaker.say("c", Manner::default());
             rig.speaker.wait(LONG);
             assert!(rig.has("finished 3"), "{device:?}");
             assert!(rig.sound.heard().trim_start_matches('a') == "c");
-            assert_eq!(rig.returns.load(Ordering::SeqCst), 1);
+            assert_eq!(rig.returns(), 1);
         }
+    }
+
+    #[test]
+    fn another_device_gets_the_words_after_it_has_proved_itself() {
+        let mut rig = Rig::new(Device::Playing);
+        rig.speaker.say("a", Manner::default());
+        rig.speaker.wait(LONG);
+        rig.speaker.use_devices(Devices {
+            wanted: FakeSound::OTHER.into(),
+            safe: FakeSound::USUAL.into(),
+        });
+        until("return", || rig.returns() == 1);
+        let returned = rig.returns.lock().unwrap()[0];
+        assert!(!returned.on_safe_device);
+        assert_eq!(rig.sound.name(), FakeSound::OTHER);
+        rig.speaker.returned(returned.generation);
+        rig.speaker.say("b", Manner::default());
+        rig.speaker.wait(LONG);
+        assert_eq!(rig.sound.heard(), "ab");
+    }
+
+    #[test]
+    fn a_device_that_is_not_there_gives_way_to_the_safe_one() {
+        let mut rig = Rig::new(Device::Playing);
+        rig.speaker.use_devices(Devices {
+            wanted: FakeSound::MISSING.into(),
+            safe: FakeSound::USUAL.into(),
+        });
+        until("return", || rig.returns() == 1);
+        let returned = rig.returns.lock().unwrap()[0];
+        assert!(returned.on_safe_device);
+        rig.speaker.returned(returned.generation);
+        rig.speaker.say("a", Manner::default());
+        rig.speaker.wait(LONG);
+        assert_eq!(rig.sound.heard(), "a");
     }
 
     #[test]
     fn a_gap_in_silence_is_not_a_loss() {
         let mut rig = Rig::new(Device::Playing);
-        rig.speaker.say("a", 175);
+        rig.speaker.say("a", Manner::default());
         rig.speaker.wait(LONG);
         rig.sound.set(Device::RunsDry);
         a_while();
         rig.sound.set(Device::Playing);
-        rig.speaker.say("b", 175);
+        rig.speaker.say("b", Manner::default());
         rig.speaker.wait(LONG);
         assert_eq!(rig.sound.heard(), "ab");
-        assert_eq!(rig.returns.load(Ordering::SeqCst), 0);
+        assert_eq!(rig.returns(), 0);
     }
 
     #[test]
     fn words_are_started_only_when_the_device_has_taken_some() {
         let mut rig = Rig::new(Device::Playing);
         let hold = rig.sound.hold_words(0);
-        rig.speaker.say("ab", 175);
+        rig.speaker.say("ab", Manner::default());
         hold.wait();
         assert_eq!(rig.events(), ["queued 1"]);
         drop(hold);
@@ -768,7 +878,7 @@ mod tests {
         // The device has taken both letters and some silence. It plays a letter
         // only after it got ten more pieces.
         let hold = rig.sound.hold_words(5);
-        let heard = rig.speaker.say("ab", 175);
+        let heard = rig.speaker.say("ab", Manner::default());
         hold.wait();
         assert_eq!(rig.events(), ["queued 1", "started 1"]);
         assert!(!heard.load(Ordering::Acquire));
@@ -783,7 +893,7 @@ mod tests {
     fn words_that_make_no_sound_have_failed() {
         for text in [FakeVoice::FAILS, FakeVoice::MUTE] {
             let mut rig = Rig::new(Device::Playing);
-            rig.speaker.say(text, 175);
+            rig.speaker.say(text, Manner::default());
             rig.speaker.wait(LONG);
             assert_eq!(rig.events(), ["queued 1", "failed 1"], "{text}");
         }

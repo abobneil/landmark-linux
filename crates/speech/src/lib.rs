@@ -11,11 +11,31 @@ pub mod trace;
 
 use std::ops::ControlFlow;
 
-pub use speaker::{Health, Speaker};
+pub use speaker::{Devices, Health, Returned, Speaker};
 pub use trace::{SpeechEvent, Trace};
 
 /// Samples a second, in one channel, everywhere between voice and device.
 pub const SAMPLE_RATE: u32 = 22_050;
+
+/// How words are to be spoken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Manner {
+    pub words_per_minute: u32,
+    /// Percent of the loudest.
+    pub volume: u32,
+    /// 0 is the lowest and 100 the highest.
+    pub pitch: u32,
+}
+
+impl Default for Manner {
+    fn default() -> Self {
+        Self {
+            words_per_minute: 175,
+            volume: 50,
+            pitch: 50,
+        }
+    }
+}
 
 /// Turns words into sound. Implement this to replace the voice.
 pub trait Voice: Send {
@@ -24,7 +44,7 @@ pub trait Voice: Send {
     fn speak(
         &mut self,
         text: &str,
-        words_per_minute: u32,
+        manner: Manner,
         out: &mut dyn FnMut(&[i16]) -> ControlFlow<()>,
     ) -> Result<(), String>;
 }
@@ -53,4 +73,7 @@ pub trait Sound {
 
     /// Forgets the device and all sound in it. Called after every problem.
     fn close(&mut self);
+
+    /// Leaves this device for another one, which opens with the next `write`.
+    fn select(&mut self, name: &str);
 }

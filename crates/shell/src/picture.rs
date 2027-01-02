@@ -169,11 +169,23 @@ mod tests {
     use super::*;
     use crate::commands::{self, Scope};
     use crate::launcher::Launcher;
+    use crate::preferences::Preferences;
+    use crate::settings::Settings;
     use crate::spoken;
     use headland_structure::App;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    fn launcher_place() -> Place {
+        let preferences = Preferences::new(Settings::default(), "default", Vec::new);
+        Launcher {
+            preferences: Rc::new(RefCell::new(preferences)),
+        }
+        .place()
+    }
 
     fn launcher(caption: &str, width: usize, height: usize) -> Vec<Row> {
-        let place = Launcher.place();
+        let place = launcher_place();
         let hints = commands::hints(Scope::List, place.content.enter(1), false);
         Picture::new(&place, 1, &hints, caption).rows(width, height)
     }
@@ -248,7 +260,7 @@ mod tests {
 
     #[test]
     fn the_longest_help_fits_on_a_small_console() {
-        let place = Launcher.place();
+        let place = launcher_place();
         let help = spoken::hints(&commands::hints(Scope::List, Some("open Notes"), true));
         let rows = Picture::new(&place, 0, &[], &help).rows(40, 12);
         let caption: Vec<&str> = rows

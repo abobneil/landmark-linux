@@ -3,14 +3,22 @@
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use headland_speech::Speaker;
+use headland_speech::{Devices, Health, Returned, Speaker};
 
 use crate::keys::Keyboard;
 use crate::picture::Picture;
 use crate::saved::{Saved, Start};
 use crate::session::{Effect, Session};
+use crate::settings::{Keeper, Settings};
+
+/// So long without a key, and a change that may have taken speech away ends.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+const RESTARTED: &str = "Headland restarted.";
+const SHUT_DOWN_FAILED: &str = "Shutting down failed.";
+const OTHER_DEVICE: &str = "Your sound device does not play. This is another one.";
 
 /// The parts of the computer the shell acts on, apart from sound.
 pub trait Machine {
@@ -30,9 +38,10 @@ pub enum Event {
     Left,
     /// The shell's console is in front again after another one was.
     Returned,
-    /// Words were lost, or the sound device was. Now there is sound again. The
-    /// number is for the speaker.
-    SoundReturned(u64),
+    /// Words were lost, or the sound device was. Now there is sound again.
+    SoundReturned(Returned),
+    /// The settings are not on the disk.
+    NotSaved,
 }
 
 pub struct Shell<M> {
@@ -43,40 +52,73 @@ pub struct Shell<M> {
     saved: Saved,
     /// Whether another console is in front. Keys are then not for the shell.
     away: bool,
-    /// Something the person must know. It comes before all other words until
-    /// they were heard to the end once.
-    notice: Option<&'static str>,
+    keeper: Keeper,
+    /// What was given to the keeper last.
+    kept: Settings,
+    /// What was given to the speaker last.
+    devices: Devices,
+    /// Whether the speaker is on its way to another device. Words wait for it.
+    changing_device: bool,
+    /// Whether the sound comes from the safe device, because the other one does
+    /// not play.
+    on_safe_device: bool,
+    last_key: Instant,
+    /// What the person must know. It comes before all other words until they
+    /// were heard to the end once.
+    notices: Vec<&'static str>,
     /// Whether the last words were heard to the end.
     heard: Arc<AtomicBool>,
     /// How to greet a person who was away at the start, once they come back.
     greeting: Option<Greeting>,
 }
 
-type Greeting = fn(&mut Session) -> String;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Greeting {
+    Fresh,
+    AfterFailure,
+    /// What happened is said already.
+    Place,
+}
 
 impl<M: Machine> Shell<M> {
     /// Greets the person if the shell's console is the one in front. If not, it
-    /// says how to get there, and greets the person then.
+    /// says how to get there, and greets the person then. The speaker uses the
+    /// devices that the preferences of the session name.
     pub fn start(
         mut session: Session,
         speaker: Speaker,
         machine: M,
         mut saved: Saved,
+        keeper: Keeper,
         in_front: bool,
     ) -> Self {
-        let mut notice = None;
-        let greeting: Greeting = match saved.take() {
-            Start::Fresh => Session::greeting,
+        let mut notices = Vec::new();
+        let greeting = match saved.take() {
+            Start::Fresh => Greeting::Fresh,
             Start::AfterFailure(position) => {
                 session.restore(&position);
-                Session::greeting_after_failure
+                Greeting::AfterFailure
             }
             Start::AfterFailedShutDown(position) => {
                 session.restore(&position);
-                notice = Some("Shutting down failed.");
-                Session::arrive
+                notices.push(SHUT_DOWN_FAILED);
+                Greeting::Place
             }
         };
+        let (kept, devices, on_chosen_device) = {
+            let preferences = session.preferences();
+            (
+                preferences.kept().clone(),
+                preferences.devices(),
+                preferences.is_device_chosen(),
+            )
+        };
+        if saved.is_device_dropped() {
+            notices.push(OTHER_DEVICE);
+        }
+        if on_chosen_device {
+            saved.begin_device(&devices.wanted);
+        }
         let mut shell = Self {
             session,
             keyboard: Keyboard::default(),
@@ -84,18 +126,39 @@ impl<M: Machine> Shell<M> {
             machine,
             saved,
             away: !in_front,
-            notice,
+            keeper,
+            kept,
+            devices,
+            changing_device: false,
+            on_safe_device: false,
+            last_key: Instant::now(),
+            notices,
             heard: Arc::default(),
-            greeting: (!in_front).then_some(greeting),
+            greeting: Some(greeting),
         };
-        let first = if in_front {
-            greeting
+        if in_front {
+            shell.greet();
         } else {
-            Session::is_elsewhere
-        };
-        let words = first(&mut shell.session);
-        shell.say(&words);
+            let words = shell.session.is_elsewhere();
+            shell.say(&words);
+        }
         shell
+    }
+
+    /// The first words in the shell's own console, and later ones after the
+    /// person was at another one.
+    fn greet(&mut self) {
+        let words = match self.greeting.take() {
+            Some(Greeting::Fresh) => self.session.greeting(),
+            Some(greeting) => {
+                if greeting == Greeting::AfterFailure {
+                    self.add_notice(RESTARTED);
+                }
+                self.session.arrive()
+            }
+            None => self.session.where_am_i(),
+        };
+        self.say(&words);
     }
 
     pub fn speaker(&self) -> &Speaker {
@@ -109,8 +172,25 @@ impl<M: Machine> Shell<M> {
 
     /// Notes the position as one that is safe to come back to.
     pub fn keep_position(&mut self) {
-        let unheard = self.unheard().is_some();
-        self.saved.keep(&self.session.save(), unheard);
+        self.forget_heard_notices();
+        let shutting_down = self.notices.contains(&SHUT_DOWN_FAILED);
+        self.saved.keep(&self.session.save(), shutting_down);
+    }
+
+    /// To be called often: some things happen because nothing else does.
+    pub fn tick(&mut self, now: Instant) {
+        // Only a device that hangs keeps its note. See `Saved::begin_device`.
+        if !self.changing_device && self.speaker.health() == Health::Working {
+            self.saved.end_device();
+        }
+        if now.saturating_duration_since(self.last_key) > PATIENCE
+            && self.session.preferences().is_risky()
+        {
+            let words = self.session.give_up_change();
+            self.speaker.stop();
+            self.follow_preferences();
+            self.say(&words);
+        }
     }
 
     /// Breaks when the computer should be shut down.
@@ -124,14 +204,34 @@ impl<M: Machine> Shell<M> {
             Event::Returned => {
                 self.away = false;
                 self.speaker.stop();
-                let first = self.greeting.take().unwrap_or(Session::where_am_i);
-                let words = first(&mut self.session);
-                self.say(&words);
+                self.greet();
             }
-            Event::SoundReturned(generation) => {
-                // The speaker has dropped all words from before.
-                self.speaker.returned(generation);
+            Event::NotSaved => {
                 if !self.away {
+                    let words = self.session.not_saved();
+                    self.say(&words);
+                }
+            }
+            Event::SoundReturned(returned) => {
+                // The speaker has dropped all words from before.
+                self.speaker.returned(returned.generation);
+                let fell_back = returned.on_safe_device && !self.on_safe_device;
+                self.on_safe_device = returned.on_safe_device;
+                let changed = std::mem::take(&mut self.changing_device);
+                if fell_back && self.session.preferences().is_trying_device() {
+                    let words = self.session.device_failed();
+                    self.follow_preferences();
+                    self.say(&words);
+                    return ControlFlow::Continue(());
+                }
+                if fell_back {
+                    self.add_notice(OTHER_DEVICE);
+                }
+                if changed {
+                    // The words that waited for the device.
+                    let words = self.session.last_words().to_string();
+                    self.say(&words);
+                } else if !self.away {
                     let words = self.session.where_am_i();
                     self.say(&words);
                 } else if !self.was_heard() {
@@ -151,11 +251,13 @@ impl<M: Machine> Shell<M> {
         // No place takes a secret yet. Once one does, its keys must not be traced.
         self.speaker.trace().key(&press.name());
         self.speaker.stop();
+        self.last_key = Instant::now();
         let reaction = self.session.press(&press);
         if reaction.effect == Some(Effect::ShutDown) {
             // This is another try.
-            self.notice = None;
+            self.notices.retain(|notice| *notice != SHUT_DOWN_FAILED);
         }
+        self.follow_preferences();
         if let Some(words) = reaction.say {
             self.say(&words);
         }
@@ -177,42 +279,75 @@ impl<M: Machine> Shell<M> {
             Some(Effect::ShutDown) => {
                 self.saved.keep(&self.session.save(), true);
                 self.speaker.wait(Duration::from_secs(5));
+                self.keeper.finish(Duration::from_secs(5));
                 return ControlFlow::Break(());
             }
         }
         ControlFlow::Continue(())
     }
 
+    /// Hands over what changed in the preferences: the device to the speaker,
+    /// and what the person wants to keep to the disk.
+    fn follow_preferences(&mut self) {
+        let preferences = self.session.preferences();
+        let devices = preferences.devices();
+        if devices.wanted != self.devices.wanted {
+            if preferences.is_device_chosen() {
+                self.saved.begin_device(&devices.wanted);
+            }
+            self.changing_device = true;
+            self.on_safe_device = false;
+            self.speaker.use_devices(devices.clone());
+        }
+        self.devices = devices;
+        if *preferences.kept() != self.kept {
+            self.kept = preferences.kept().clone();
+            self.keeper.save(&self.kept);
+        }
+    }
+
     fn leave(&mut self) {
         self.away = true;
         // The keys are let go at the other console.
         self.keyboard.release_all();
+        self.session.forget_change();
+        self.follow_preferences();
     }
 
-    fn unheard(&mut self) -> Option<&'static str> {
+    fn add_notice(&mut self, notice: &'static str) {
+        self.forget_heard_notices();
+        self.notices.push(notice);
+        // It was not in the words before, whether or not they were heard.
+        self.heard = Arc::default();
+    }
+
+    fn forget_heard_notices(&mut self) {
         if self.was_heard() {
-            self.notice = None;
+            self.notices.clear();
         }
-        self.notice
     }
 
     /// Speaks first, then draws.
     fn say(&mut self, words: &str) {
-        let with_notice;
-        let words = match self.unheard() {
-            // When words are repeated, it may be part of them.
-            Some(notice) if !words.starts_with(notice) => {
-                with_notice = format!("{notice} {words}");
-                self.session.said(&with_notice);
-                &with_notice
-            }
-            _ => words,
+        self.forget_heard_notices();
+        let notices = self.notices.join(" ");
+        // When words are repeated, they may begin with the notices.
+        let words = if words.starts_with(&notices) {
+            words.to_string()
+        } else {
+            let words = format!("{notices} {words}");
+            self.session.said(&words);
+            words
         };
-        self.heard = self.speaker.say(words, self.session.rate());
+        self.heard = if self.changing_device {
+            Arc::default()
+        } else {
+            self.speaker.say(&words, self.session.manner())
+        };
         let place = self.session.place();
         let cursor = self.session.cursor();
         let hints = self.session.hints();
         self.machine
-            .show(Picture::new(&place, cursor, &hints, words));
+            .show(Picture::new(&place, cursor, &hints, &words));
     }
 }

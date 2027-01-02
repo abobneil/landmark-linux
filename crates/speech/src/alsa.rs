@@ -73,6 +73,7 @@ unsafe extern "C" {
     );
 
     fn snd_config_top(config: *mut *mut c_void) -> c_int;
+    fn snd_config_delete(config: *mut c_void) -> c_int;
     fn snd_config_load(config: *mut c_void, input: *mut c_void) -> c_int;
     fn snd_input_buffer_open(input: *mut *mut c_void, text: *const c_char, size: isize) -> c_int;
     fn snd_input_close(input: *mut c_void) -> c_int;
@@ -153,8 +154,8 @@ pub struct AlsaSound {
     name: String,
     /// Whether there can be such a device.
     known: bool,
-    config: Config,
     open: Option<Open>,
+    config: Config,
     last_problem: String,
 }
 
@@ -190,7 +191,7 @@ fn check(answer: c_int) -> Result<c_int, Problem> {
     })
 }
 
-/// What the library knows from `DEVICES`. Lives as long as the program.
+/// What the library knows from `DEVICES`.
 struct Config(*mut c_void);
 
 impl Config {
@@ -215,6 +216,13 @@ impl Config {
             panic!("the list of sound devices is wrong: {}", problem.text);
         }
         Self(config)
+    }
+}
+
+impl Drop for Config {
+    fn drop(&mut self) {
+        // SAFETY: it was made by `load` and is not used again.
+        unsafe { snd_config_delete(self.0) };
     }
 }
 
@@ -354,6 +362,10 @@ impl Screen {
         if card < 0 {
             return Ok(None);
         }
+        Self::at(card, number, config)
+    }
+
+    fn at(card: c_int, number: c_uint, config: &Config) -> Result<Option<Self>, Problem> {
         let name = CString::new(format!("hw:{card}")).expect("there is no zero in it");
         let mut screen = Self {
             control: null_mut(),
@@ -405,6 +417,104 @@ impl Drop for Screen {
             if !self.control.is_null() {
                 snd_ctl_close(self.control);
             }
+        }
+    }
+}
+
+/// A sound device that the person can choose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SoundDevice {
+    /// With the name of the sound card, which stays when cards are numbered in
+    /// another order at the next start: "plughw:PCH,3".
+    pub name: String,
+    /// The same device with the number of its card: "plughw:0,3".
+    pub(crate) numbered: String,
+    /// What the person hears: "Speakers or headphones".
+    pub words: String,
+}
+
+impl SoundDevice {
+    /// `card` is the line about the card in /proc/asound/cards and `device` the
+    /// one about the device in /proc/asound/pcm.
+    fn read(card: &str, device: &str) -> Option<Self> {
+        let (place, about) = device.split_once(':')?;
+        let (card_number, number) = place.split_once('-')?;
+        let (card_number, number): (u32, u32) = (card_number.parse().ok()?, number.parse().ok()?);
+        let (id, card_name) = card.split_once('[')?.1.split_once(']')?;
+        if !about.contains(" playback ") {
+            return None;
+        }
+        let words = if about.contains("HDMI") {
+            "Screen"
+        } else if about.contains("Analog") {
+            "Speakers or headphones"
+        } else {
+            // "USB-Audio - Jabra Link 380"
+            card_name.split_once(" - ").map_or(id, |(_, name)| name)
+        };
+        let name = format!("plughw:{},{number}", id.trim());
+        is_known(&name).then(|| Self {
+            name,
+            numbered: format!("plughw:{card_number},{number}"),
+            words: words.trim().into(),
+        })
+    }
+
+    /// Whether the name that someone wrote means this device.
+    pub fn is(&self, name: &str) -> bool {
+        name == self.name
+            || name == self.numbered
+            || name == "default" && self.numbered == "plughw:0,0"
+    }
+
+    /// The devices that are there now. An HDMI port counts only while there is
+    /// a screen that plays its sound.
+    pub fn all() -> Vec<Self> {
+        let read = |file| std::fs::read_to_string(file).unwrap_or_default();
+        let cards = read("/proc/asound/cards");
+        let card = |number: &str| {
+            let number = number.trim_start_matches('0');
+            let number = if number.is_empty() { "0" } else { number };
+            cards.lines().find(|line| {
+                line.trim_start()
+                    .strip_prefix(number)
+                    .is_some_and(|rest| rest.starts_with(' '))
+            })
+        };
+        let config = Config::load();
+        let has_listener = |device: &Self| {
+            let numbers = device
+                .numbered
+                .trim_start_matches("plughw:")
+                .split_once(',');
+            let Some((Ok(card), Ok(number))) =
+                numbers.map(|(card, number)| (card.parse(), number.parse()))
+            else {
+                return false;
+            };
+            match Screen::at(card, number, &config) {
+                Ok(Some(screen)) => screen.must_be_on().is_ok(),
+                _ => true,
+            }
+        };
+        let mut devices: Vec<Self> = read("/proc/asound/pcm")
+            .lines()
+            .filter_map(|line| Self::read(card(line.split('-').next()?)?, line))
+            .filter(has_listener)
+            .collect();
+        name_apart(&mut devices);
+        devices
+    }
+}
+
+/// Two screens are "Screen" and "Screen 2".
+fn name_apart(devices: &mut [SoundDevice]) {
+    let words: Vec<String> = devices.iter().map(|d| d.words.clone()).collect();
+    for (index, device) in devices.iter_mut().enumerate() {
+        let before = words[..index].iter().filter(|w| **w == device.words);
+        let count = before.count();
+        if count > 0 {
+            device.words += &format!(" {}", count + 1);
         }
     }
 }
@@ -501,6 +611,13 @@ impl Sound for AlsaSound {
     fn close(&mut self) {
         self.open = None;
     }
+
+    fn select(&mut self, name: &str) {
+        self.open = None;
+        self.known = is_known(name);
+        self.name = name.into();
+        self.last_problem.clear();
+    }
 }
 
 #[cfg(test)]
@@ -519,6 +636,43 @@ mod tests {
         }
         // Not "default": it could make a sound here.
         assert_eq!(AlsaSound::check_name("default"), Ok(()));
+    }
+
+    #[test]
+    fn names_devices_for_the_person() {
+        const CARDS: [&str; 2] = [
+            " 0 [PCH            ]: HDA-Intel - HDA Intel PCH",
+            " 1 [J380           ]: USB-Audio - Jabra Link 380",
+        ];
+        let mut devices: Vec<SoundDevice> = [
+            (
+                0,
+                "00-00: ALC293 Analog : ALC293 Analog : playback 1 : capture 1",
+            ),
+            (0, "00-03: HDMI 0 : HDMI 0 : playback 1"),
+            (0, "00-07: HDMI 1 : HDMI 1 : playback 1"),
+            (1, "01-00: USB Audio : USB Audio : playback 1"),
+            (1, "01-01: USB Audio : USB Audio : capture 1"),
+            (1, "damaged"),
+        ]
+        .iter()
+        .filter_map(|(card, device)| SoundDevice::read(CARDS[*card], device))
+        .collect();
+        name_apart(&mut devices);
+        let names: Vec<_> = devices.iter().map(|d| (&*d.name, &*d.words)).collect();
+        assert_eq!(
+            names,
+            [
+                ("plughw:PCH,0", "Speakers or headphones"),
+                ("plughw:PCH,3", "Screen"),
+                ("plughw:PCH,7", "Screen 2"),
+                ("plughw:J380,0", "Jabra Link 380"),
+            ]
+        );
+        assert!(devices[0].is("default") && devices[0].is("plughw:0,0"));
+        assert!(devices[1].is("plughw:0,3") && !devices[1].is("default"));
+        // Whatever this computer has, looking must not fail.
+        SoundDevice::all();
     }
 
     #[test]

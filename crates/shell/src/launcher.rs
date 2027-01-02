@@ -1,8 +1,18 @@
 //! The launcher and the places it leads to.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use headland_structure::{App, Content, Control, Field, Item, Next, Place};
 
-pub struct Launcher;
+use crate::preferences::Preferences;
+
+/// The settings, for the shell and for the place that shows them.
+pub type Shared = Rc<RefCell<Preferences>>;
+
+pub struct Launcher {
+    pub preferences: Shared,
+}
 
 impl App for Launcher {
     fn place(&self) -> Place {
@@ -23,9 +33,12 @@ impl App for Launcher {
     }
 
     fn choose(&mut self, id: &str) -> Next {
+        if id == "settings" {
+            self.preferences.borrow_mut().look_for_devices();
+        }
         Next::Open(match id {
             "notes" => Box::new(NotBuilt("Notes")),
-            "settings" => Box::new(NotBuilt("Settings")),
+            "settings" => Box::new(SettingsList(self.preferences.clone())),
             "help" => Box::new(NotBuilt("Help")),
             _ => Box::new(ShutDown),
         })
@@ -47,6 +60,26 @@ impl App for NotBuilt {
 
     fn choose(&mut self, _id: &str) -> Next {
         Next::Back
+    }
+}
+
+struct SettingsList(Shared);
+
+impl App for SettingsList {
+    fn place(&self) -> Place {
+        let row = |(id, name): (&str, String)| Item {
+            id: id.into(),
+            name,
+            enter: "change it".into(),
+        };
+        Place {
+            name: "Settings".into(),
+            content: Content::List(self.0.borrow().rows().map(row).collect()),
+        }
+    }
+
+    fn choose(&mut self, _id: &str) -> Next {
+        Next::Change
     }
 }
 

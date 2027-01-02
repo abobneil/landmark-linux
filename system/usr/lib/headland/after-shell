@@ -14,5 +14,5 @@ fi
 
 # After a failure the position stays, so that the shell can go back to it.
 if [ "$SERVICE_RESULT" = success ]; then
-    rm -f "$RUNTIME_DIRECTORY/position"
+    rm -f "$RUNTIME_DIRECTORY/position" "$RUNTIME_DIRECTORY/device"
 fi

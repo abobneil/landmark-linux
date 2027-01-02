@@ -12,7 +12,7 @@ use std::ptr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::{SAMPLE_RATE, Voice};
+use crate::{Manner, SAMPLE_RATE, Voice};
 
 // From espeak-ng/speak_lib.h, version 1.52.
 const AUDIO_OUTPUT_SYNCHRONOUS: c_int = 2;
@@ -20,6 +20,8 @@ const INITIALIZE_DONT_EXIT: c_int = 0x8000;
 const CHARS_UTF8: c_uint = 1;
 const POS_CHARACTER: c_int = 1;
 const PARAMETER_RATE: c_int = 1;
+const PARAMETER_VOLUME: c_int = 2;
+const PARAMETER_PITCH: c_int = 3;
 
 type SynthCallback = unsafe extern "C" fn(*mut c_short, c_int, *mut c_void) -> c_int;
 
@@ -155,7 +157,7 @@ impl Voice for Espeak {
     fn speak(
         &mut self,
         text: &str,
-        words_per_minute: u32,
+        manner: Manner,
         out: &mut dyn FnMut(&[i16]) -> ControlFlow<()>,
     ) -> Result<(), String> {
         // The text ends at the first zero byte for the library.
@@ -164,8 +166,11 @@ impl Voice for Espeak {
         *OUTPUT.lock().unwrap() = &raw mut out as usize;
         // SAFETY: `text` and `out` outlive the call, which returns only when
         // all sound has been handed over.
-        let (rate, result) = unsafe {
-            let rate = espeak_SetParameter(PARAMETER_RATE, words_per_minute as c_int, 0);
+        let (set, result) = unsafe {
+            // 100 is the normal volume for the library, and 200 the loudest.
+            let set = espeak_SetParameter(PARAMETER_RATE, manner.words_per_minute as c_int, 0)
+                | espeak_SetParameter(PARAMETER_VOLUME, manner.volume as c_int * 2, 0)
+                | espeak_SetParameter(PARAMETER_PITCH, manner.pitch as c_int, 0);
             let result = espeak_Synth(
                 text.as_ptr().cast(),
                 text.as_bytes_with_nul().len(),
@@ -176,11 +181,11 @@ impl Voice for Espeak {
                 ptr::null_mut(),
                 ptr::null_mut(),
             );
-            (rate, result)
+            (set, result)
         };
         *OUTPUT.lock().unwrap() = 0;
-        if (rate, result) != (0, 0) {
-            return Err(format!("eSpeak NG could not speak ({rate}, {result})"));
+        if (set, result) != (0, 0) {
+            return Err(format!("eSpeak NG could not speak ({set}, {result})"));
         }
         Ok(())
     }
@@ -195,10 +200,14 @@ mod tests {
     fn speaks_and_stops() {
         let mut voice = Espeak::load("en-us").unwrap();
 
+        let at = |words_per_minute| Manner {
+            words_per_minute,
+            ..Manner::default()
+        };
         let length = |voice: &mut Espeak, text, speed| {
             let mut count = 0;
             voice
-                .speak(text, speed, &mut |samples| {
+                .speak(text, at(speed), &mut |samples| {
                     count += samples.len();
                     ControlFlow::Continue(())
                 })
@@ -214,9 +223,33 @@ mod tests {
         let plain = length(&mut voice, "cafay", 175);
         assert!(accent < plain * 5 / 4, "{accent}, {plain}");
 
+        let mut peak = |volume, pitch| {
+            let mut peak = 0;
+            let manner = Manner {
+                volume,
+                pitch,
+                ..Manner::default()
+            };
+            let out = &mut |samples: &[i16]| {
+                peak = samples
+                    .iter()
+                    .map(|s| s.unsigned_abs())
+                    .fold(peak, u16::max);
+                ControlFlow::Continue(())
+            };
+            voice.speak("Settings, 2 of 4", manner, out).unwrap();
+            peak
+        };
+        // No setting is silent.
+        let (quiet, normal_peak, loud) = (peak(5, 0), peak(50, 50), peak(100, 100));
+        assert!(
+            quiet > 300 && quiet * 4 < normal_peak && normal_peak < loud,
+            "{quiet}, {normal_peak}, {loud}"
+        );
+
         let mut pieces = 0;
         voice
-            .speak("Settings, 2 of 4", 175, &mut |_| {
+            .speak("Settings, 2 of 4", at(175), &mut |_| {
                 pieces += 1;
                 ControlFlow::Break(())
             })

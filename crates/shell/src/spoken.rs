@@ -75,7 +75,7 @@ pub fn hints(hints: &[Hint]) -> String {
     sentences(&phrases.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-fn capitalised(text: &str) -> String {
+pub fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
     chars
         .next()
