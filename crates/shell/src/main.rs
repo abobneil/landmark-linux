@@ -30,7 +30,7 @@ use headland_shell::shell::{Event, Machine, Shell};
 use headland_shell::systemd;
 use headland_speech::alsa::{AlsaSound, SoundDevice};
 use headland_speech::espeak::Espeak;
-use headland_speech::{Health, Signal, Speaker, Trace, tones};
+use headland_speech::{FirstSound, Health, Signal, Speaker, Trace, tones};
 
 use console::Console;
 
@@ -81,7 +81,7 @@ fn main() {
     };
     // A voice that ends the shell must not do so before the person knows.
     let (told, was_told) = channel::<()>();
-    let told_first = saved.begin_voice().map(|failure| {
+    let owed = saved.begin_voice().map(|failure| {
         let was_heard = saved.failure_was_heard(true);
         Signal {
             sound: sound_of(failure),
@@ -102,7 +102,10 @@ fn main() {
         })],
         AlsaSound::new,
         preferences.devices(),
-        move || told_first.unwrap_or_else(|| tones::start(volume).into()),
+        move || match owed {
+            Some(signal) => FirstSound::Signal(signal),
+            None => tones::start(volume).into(),
+        },
         move || Signal {
             sound: sound_of(failure()),
             when_heard: Box::new(failure_was_heard.clone()),

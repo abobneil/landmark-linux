@@ -14,7 +14,7 @@ mod worker;
 use std::ops::ControlFlow;
 
 pub use progress::Progress;
-pub use speaker::{Health, Returned, Signal, Speaker};
+pub use speaker::{FirstSound, Health, Returned, Signal, Speaker};
 pub use trace::{SpeechEvent, Trace};
 pub use worker::LoadVoice;
 
