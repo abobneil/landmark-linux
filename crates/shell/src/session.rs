@@ -10,6 +10,7 @@ use crate::commands::{self, Action, Hint, Input, Request, Scope};
 use crate::help::{Help, Here};
 use crate::keys::{Key, Press, character_name};
 use crate::launcher::{Launcher, Shared};
+use crate::messages::{SCREEN_NOT_OFF, SCREEN_NOT_ON};
 use crate::preferences::{Preferences, QUESTION};
 use crate::settings::TypingEcho;
 use crate::spoken;
@@ -206,18 +207,17 @@ impl Session {
     }
 
     /// The screen was to be turned on or off, and that did or did not work.
-    pub fn screen_turned(&mut self, on: bool, worked: bool) -> String {
-        let which = if on { "on" } else { "off" };
-        if worked {
-            self.screen_on = on;
-        } else {
-            (self.screen_on, self.screen_wanted) = (!on, !on);
+    pub fn screen_turned(&mut self, on: bool, worked: bool) -> &'static str {
+        self.screen_on = on == worked;
+        if !worked {
+            self.screen_wanted = !on;
         }
-        self.remember(if worked {
-            format!("Screen {which}")
-        } else {
-            format!("The screen could not be turned {which}.")
-        })
+        match (on, worked) {
+            (true, true) => "Screen on",
+            (false, true) => "Screen off",
+            (true, false) => SCREEN_NOT_ON,
+            (false, false) => SCREEN_NOT_OFF,
+        }
     }
 
     pub fn press(&mut self, press: &Press) -> Reaction {
@@ -504,10 +504,6 @@ impl Session {
         ]))
     }
 
-    pub fn not_saved(&mut self) -> String {
-        self.remember("Your settings could not be saved".into())
-    }
-
     /// The person went to another console in the middle of a change.
     pub fn forget_change(&mut self) {
         self.change_preferences().cancel();
@@ -538,7 +534,7 @@ impl Session {
         &self.last_words
     }
 
-    /// What was really said, if the shell put something before the words.
+    /// What was really said, with what the shell had to add.
     pub fn said(&mut self, words: &str) {
         self.last_words = words.into();
     }
