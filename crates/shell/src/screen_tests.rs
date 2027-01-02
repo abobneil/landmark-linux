@@ -6,6 +6,10 @@ use super::*;
 
 use std::cell::{Cell, RefCell, RefMut};
 use std::collections::VecDeque;
+use std::fs::File;
+use std::io::{BufRead, BufReader};
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 
@@ -16,8 +20,8 @@ use headland_shell::saved::Saved;
 use headland_shell::session::Session;
 use headland_shell::settings::{Keeper, Settings};
 use headland_shell::shell::{Machine, Shell};
-use headland_speech::fake::{Device, FakeSound, FakeVoice};
-use headland_speech::{Manner, Progress, Speaker, Trace};
+use headland_speech::fake::{Device, FakeSound, FakeVoice, TempFolder};
+use headland_speech::{Speaker, Trace};
 
 const OWN: u8 = 1;
 const OTHER: u8 = 2;
@@ -135,7 +139,7 @@ impl Display for Fake {
         Ok(Shape::of(1920 + self.get().memory, 1080))
     }
 
-    fn draw(&self, _: &Picture, _: &[String], may_go_on: &dyn Fn() -> bool) -> io::Result<bool> {
+    fn draw(&self, _: &Picture, may_go_on: &dyn Fn() -> bool) -> io::Result<bool> {
         for _line in 0..3 {
             self.meanwhile();
             if !may_go_on() {
@@ -230,7 +234,7 @@ impl Steps {
             inbox,
             now: Instant::now(),
         };
-        steps.screen.show(picture(), None);
+        steps.screen.show(picture());
         steps
     }
 
@@ -279,7 +283,7 @@ fn off_is_dark_and_black_until_the_person_wants_it_on() {
     steps.ask(false);
     assert_eq!(steps.after(0), [(2, true)]);
     assert!(steps.is_dark());
-    steps.screen.show(picture(), None);
+    steps.screen.show(picture());
     assert_eq!(steps.after(500), []);
     assert!(steps.is_dark());
     steps.ask(true);
@@ -602,66 +606,17 @@ fn a_moment_without_sound_is_counted_anew_each_time_the_screen_goes_off() {
     }
 }
 
-#[test]
-fn a_display_that_hangs_gets_no_queue() {
-    let screen = Screen(Arc::default());
-    let progress = Arc::<Progress>::default();
-    for _ in 0..1000 {
-        screen.show(
-            picture(),
-            Some(Caption::new("Notes".into(), progress.clone())),
-        );
-    }
-    assert_eq!(Arc::strong_count(&progress), 2);
-}
-
-#[test]
-fn captions_get_old_without_a_screen() {
-    let mut steps = Steps::new();
-    steps.fake.get().faults.no_memory = true;
-    let mut speaker = speaker();
-    let progress = speaker.say("Notes", Manner::default());
-    speaker.stop();
-    while !progress.is_over() {
-        thread::sleep(Duration::from_millis(1));
-    }
-    let caption = Caption::new("Notes".into(), progress);
-    steps.screen.show(picture(), Some(caption));
-    steps.ask(true);
-    steps.after(0);
-    assert!(steps.worker.caption.is_some());
-    // Since the end of the speech, and not since there is a screen again.
-    steps.after(captions::STAYS.as_millis() as u64 + 1);
-    assert!(steps.worker.caption.is_none());
-}
-
-fn speaker() -> Speaker {
-    Speaker::start(
-        vec![FakeVoice::load()],
-        |_| FakeSound::new(Device::Playing),
-        vec!["default".into()],
-        || Vec::new().into(),
-        || Vec::new().into(),
-        Trace::off(),
-        |_| {},
-    )
-}
-
 // Everything in any order.
 
-/// The shell's side: the real screen's front, and the words that were said.
+/// The shell's side: the real screen's front.
 struct Glass {
     screen: Screen,
     computer: Rc<RefCell<Computer>>,
-    words: Rc<RefCell<Vec<String>>>,
 }
 
 impl Machine for Glass {
-    fn show(&mut self, picture: Picture, caption: Option<Caption>) {
-        let caption = caption.expect("captions are on");
-        let words = caption.lines(usize::MAX).concat();
-        self.words.borrow_mut().push(words);
-        self.screen.show(picture, None);
+    fn show(&mut self, picture: Picture) {
+        self.screen.show(picture);
     }
 
     fn ask_screen(&mut self, request: Request) {
@@ -674,6 +629,44 @@ impl Machine for Glass {
     }
 }
 
+/// Hears what the shell says, by following its speech trace.
+struct Ear {
+    trace: PathBuf,
+    file: BufReader<File>,
+    words: Vec<String>,
+    _folder: TempFolder,
+}
+
+impl Ear {
+    fn new(folder: TempFolder) -> Self {
+        let trace = folder.join("trace");
+        Self {
+            file: BufReader::new(File::open(&trace).unwrap()),
+            trace,
+            words: Vec::new(),
+            _folder: folder,
+        }
+    }
+
+    fn listen(&mut self) {
+        loop {
+            let mut line = String::new();
+            while self.file.read_line(&mut line).unwrap() > 0 {
+                if line.contains("\"event\":\"queued\"") {
+                    self.words.push(std::mem::take(&mut line));
+                }
+                line.clear();
+            }
+            // A full trace is set aside, and a new one begins.
+            let now = std::fs::metadata(&self.trace).unwrap();
+            if now.ino() == self.file.get_ref().metadata().unwrap().ino() {
+                return;
+            }
+            self.file = BufReader::new(File::open(&self.trace).unwrap());
+        }
+    }
+}
+
 struct World {
     chance: Cell<u64>,
     fake: Fake,
@@ -682,7 +675,7 @@ struct World {
     /// the answers of the screen among them.
     queue: RefCell<VecDeque<Event>>,
     answers: Receiver<Event>,
-    words: Rc<RefCell<Vec<String>>>,
+    ear: RefCell<Ear>,
     /// The console in front as the input thread knows it.
     seen: Cell<u8>,
     /// Whether the front console changed since it looked.
@@ -696,25 +689,32 @@ struct World {
 impl World {
     fn new(seed: u64) -> (Rc<Self>, Worker<Fake>) {
         let (fake, shared, (events, answers)) = (Fake::new(), Arc::<Shared>::default(), channel());
-        let words = Rc::<RefCell<Vec<String>>>::default();
         let glass = Glass {
             screen: Screen(shared.clone()),
             computer: fake.computer.clone(),
-            words: words.clone(),
         };
         let mut settings = Settings::default();
         settings.heard_device = Some("default".into());
-        let mut session = Session::new(Preferences::new(settings, "default", || {}), OWN);
-        session.set_captions(true);
+        let session = Session::new(Preferences::new(settings, "default", || {}), OWN);
+        let folder = TempFolder::new();
+        let speaker = Speaker::start(
+            vec![FakeVoice::load()],
+            |_| FakeSound::new(Device::Playing),
+            vec!["default".into()],
+            || Vec::new().into(),
+            || Vec::new().into(),
+            Trace::to_file(&folder.join("trace")).unwrap(),
+            |_| {},
+        );
         let keeper = Keeper::new(None, |_| {});
-        let shell = Shell::start(session, speaker(), glass, Saved::new(None), keeper, true);
+        let shell = Shell::start(session, speaker, glass, Saved::new(None), keeper, true);
         let world = Rc::new(Self {
             chance: Cell::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
             fake: fake.clone(),
             shell: RefCell::new(shell),
             queue: RefCell::default(),
             answers,
-            words,
+            ear: RefCell::new(Ear::new(folder)),
             seen: Cell::new(OWN),
             changed: Cell::new(false),
             away: Cell::new(false),
@@ -825,6 +825,7 @@ impl World {
 
     /// A screen that did not go on counts as off.
     fn listen(&self) {
+        self.ear.borrow_mut().listen();
         let request = self.computer().request;
         let said = self.last_words(&[SCREEN_NOT_ON, ON, SCREEN_NOT_OFF]);
         if said == Some(SCREEN_NOT_ON) && !request.on {
@@ -835,8 +836,8 @@ impl World {
 
     /// Which of these was said last.
     fn last_words(&self, phrases: &[&'static str]) -> Option<&'static str> {
-        let words = self.words.borrow();
-        words.iter().rev().find_map(|words| {
+        let ear = self.ear.borrow();
+        ear.words.iter().rev().find_map(|words| {
             let found = |phrase: &&&str| words.contains(**phrase);
             phrases.iter().find(found).copied()
         })
@@ -944,7 +945,7 @@ fn in_any_order(seed: u64, rounds: u32) {
         world.press(&[INSERT, CONTROL, ESCAPE]);
         while world.deliver() {}
         assert_eq!(world.computer().request.on, !before, "round {round}");
-        world.words.borrow_mut().clear();
+        world.ear.borrow_mut().words.clear();
         world.computer().faults = Faults::default();
         world.settle(&mut worker);
         world.check(true);

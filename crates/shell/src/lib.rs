@@ -1,6 +1,5 @@
 //! Headland's shell, without the keyboard, screen and sound of a real machine.
 
-pub mod captions;
 pub mod commands;
 pub mod drawing;
 pub mod help;

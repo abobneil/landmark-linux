@@ -56,7 +56,7 @@ PATTERNS = [
     (rf"expect {QUOTED} within the key to sound limit", lambda m: ("expect", {"text": m[1], "key_limit": True})),
     (r"expect a sound within the key to sound limit", lambda m: ("sound", {"key_limit": True})),
     (rf"expect a sound{WITHIN}", lambda m: ("sound", {"limit": seconds(m[1], m[2])})),
-    (r"expect (the screen on|the screen off|a caption|no caption)", lambda m: ("screen", {"text": m[1]})),
+    (r"expect (the screen on|the screen off)", lambda m: ("screen", {"text": m[1]})),
     (rf"expect silence for {TIME}", lambda m: ("silence", {"limit": seconds(m[1], m[2])})),
     (rf"expect interrupted {QUOTED}{WITHIN}",
      lambda m: ("expect", {"text": m[1], "limit": seconds(m[2], m[3]), "interrupted": True})),

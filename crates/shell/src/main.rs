@@ -5,7 +5,6 @@
 //! - `HEADLAND_AUDIO_DEVICE`: the ALSA device, unless the person chose one.
 //!   "default" if not set.
 //! - `HEADLAND_SPEECH_TRACE`: a file to record every utterance and key in.
-//! - `HEADLAND_CAPTIONS`: "always" starts with captions on, for development.
 //! - `RUNTIME_DIRECTORY`: from systemd. Remembers the place after a failure.
 //! - `STATE_DIRECTORY`: from the unit file. Has the file with the person's settings.
 
@@ -20,7 +19,6 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use headland_shell::captions::Caption;
 use headland_shell::light::{Light, Request};
 use headland_shell::picture::Picture;
 use headland_shell::preferences::Preferences;
@@ -132,7 +130,6 @@ fn main() {
     let in_front = console.is_in_front();
     let mut session = Session::new(preferences, number);
     session.light = Light::new(screen_on);
-    session.set_captions(env::var_os("HEADLAND_CAPTIONS").is_some_and(|when| when == "always"));
     let save_events = events.clone();
     let keeper = Keeper::new(state.as_deref(), move |worked| {
         let _ = save_events.send(Event::SettingsSaved { worked });
@@ -179,7 +176,7 @@ fn main() {
 struct NoConsole;
 
 impl Machine for NoConsole {
-    fn show(&mut self, _: Picture, _: Option<Caption>) {}
+    fn show(&mut self, _: Picture) {}
 
     fn ask_screen(&mut self, _: Request) {}
 

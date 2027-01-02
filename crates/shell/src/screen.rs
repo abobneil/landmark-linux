@@ -14,8 +14,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use headland_shell::captions::{self, Caption};
-use headland_shell::drawing::Layout;
 use headland_shell::light::{PATIENCE_AT_START, Request};
 use headland_shell::picture::Picture;
 use headland_shell::shell::Event;
@@ -25,9 +23,6 @@ use crate::display::{Display, Plugged, Shape};
 /// How often the thread looks for a screen that was plugged in, and for the
 /// real display driver, which may load after the shell has started.
 const LOOK: Duration = Duration::from_millis(500);
-
-/// How often a caption looks how far the voice has got.
-const FOLLOW: Duration = Duration::from_millis(100);
 
 /// How often to ask for light after the screen was off, and how long to wait
 /// in between.
@@ -52,7 +47,7 @@ struct Shared {
 struct Wanted {
     is_new: bool,
     request: Request,
-    picture: Option<(Picture, Option<Caption>)>,
+    picture: Option<Picture>,
 }
 
 impl Screen {
@@ -72,8 +67,8 @@ impl Screen {
         Self(shared)
     }
 
-    pub fn show(&self, picture: Picture, caption: Option<Caption>) {
-        self.change(|wanted| wanted.picture = Some((picture, caption)));
+    pub fn show(&self, picture: Picture) {
+        self.change(|wanted| wanted.picture = Some(picture));
     }
 
     /// From here on nothing is written that an older request allowed.
@@ -114,11 +109,8 @@ struct Worker<D: Display> {
     /// The memory that was made black and not drawn in since.
     black: Option<Shape>,
     picture: Option<Picture>,
-    caption: Option<Caption>,
-    /// When the words of the caption ended.
-    over_since: Option<Instant>,
-    /// What is on the screen now: its size and the lines of the caption.
-    drawn: Option<(Shape, Vec<String>)>,
+    /// The memory that has the picture in it now.
+    drawn: Option<Shape>,
     complained: bool,
 }
 
@@ -145,8 +137,6 @@ impl<D: Display> Worker<D> {
             tries: 0,
             black: None,
             picture: None,
-            caption: None,
-            over_since: None,
             drawn: None,
             complained: false,
         }
@@ -154,9 +144,7 @@ impl<D: Display> Worker<D> {
 
     /// How long to wait if nothing new comes.
     fn pause(&self) -> Duration {
-        if self.caption.is_some() {
-            FOLLOW
-        } else if self.request.on && !self.is_done && self.tries > 0 {
+        if self.request.on && !self.is_done && self.tries > 0 {
             NEXT_TRY
         } else {
             LOOK
@@ -172,9 +160,8 @@ impl<D: Display> Worker<D> {
             .wait_timeout_while(wanted, pause, |wanted| !wanted.is_new);
         let mut wanted = waited.expect("a panic ends the whole process").0;
         wanted.is_new = false;
-        if let Some((picture, caption)) = wanted.picture.take() {
-            (self.picture, self.caption) = (Some(picture), caption);
-            (self.over_since, self.drawn) = (None, None);
+        if let Some(picture) = wanted.picture.take() {
+            (self.picture, self.drawn) = (Some(picture), None);
         }
         if self.request != wanted.request {
             self.request = wanted.request;
@@ -184,7 +171,6 @@ impl<D: Display> Worker<D> {
     }
 
     fn act(&mut self, now: Instant) {
-        self.let_caption_go(now);
         let Err(problem) = self.try_to(now) else {
             (self.failing_since, self.complained) = (None, false);
             if !self.is_done {
@@ -369,33 +355,18 @@ impl<D: Display> Worker<D> {
         Ok(())
     }
 
-    /// Also without a screen: if one comes back, old words must not.
-    fn let_caption_go(&mut self, now: Instant) {
-        if self.caption.as_ref().is_some_and(Caption::is_over) {
-            let since = *self.over_since.get_or_insert(now);
-            if now.saturating_duration_since(since) > captions::STAYS {
-                self.caption = None;
-            }
-        }
-    }
-
     fn draw(&mut self) -> io::Result<()> {
         let Some(picture) = &self.picture else {
             return Err(io::Error::other("there is no picture yet"));
         };
         let shape = self.display.shape()?;
-        let about = shape.about()?;
-        let columns = Layout::new(about.width, about.height).caption_columns();
-        let caption = self.caption.as_ref();
-        let lines = caption.map_or(Vec::new(), |caption| caption.lines(columns));
-        let wanted = (shape, lines);
-        if self.drawn.as_ref() != Some(&wanted) {
+        if self.drawn.as_ref() != Some(&shape) {
             (self.drawn, self.black) = (None, None);
             let may_go_on = || self.may_go_on();
-            if !self.display.draw(picture, &wanted.1, &may_go_on)? {
+            if !self.display.draw(picture, &may_go_on)? {
                 return Err(interrupted());
             }
-            self.drawn = Some(wanted);
+            self.drawn = Some(shape);
         }
         Ok(())
     }

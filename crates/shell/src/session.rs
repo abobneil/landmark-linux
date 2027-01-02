@@ -34,7 +34,6 @@ pub struct Session {
     /// The text console the shell itself is on.
     own_console: u8,
     pub light: Light,
-    captions: bool,
 }
 
 struct Open {
@@ -92,17 +91,7 @@ impl Session {
             last_words: String::new(),
             own_console,
             light: Light::new(true),
-            captions: false,
         }
-    }
-
-    /// Whether the words being spoken are shown to a sighted person.
-    pub fn captions(&self) -> bool {
-        self.captions
-    }
-
-    pub fn set_captions(&mut self, on: bool) {
-        self.captions = on;
     }
 
     pub fn preferences(&self) -> Ref<'_, Preferences> {
@@ -348,10 +337,6 @@ impl Session {
                     say: None,
                     effect: Some(Effect::Screen),
                 };
-            }
-            Action::Captions => {
-                self.captions = !self.captions;
-                format!("Captions {}", if self.captions { "on" } else { "off" })
             }
             Action::Console(number) => return self.go_to_console(number),
             Action::Pause => {

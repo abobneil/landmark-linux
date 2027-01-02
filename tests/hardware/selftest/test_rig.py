@@ -338,24 +338,22 @@ class Before(unittest.TestCase):
 class Screen(unittest.TestCase):
     def test_off_means_no_power_no_light_and_no_picture(self):
         problem = lambda *seen: target.screen_problem("the screen off", 1, *seen)  # noqa: E731
-        self.assertEqual(problem(0, 0, 0, 0, 0), "")
-        self.assertIn("power", problem(1, 0, 0, 0, 0))
-        self.assertIn("lit", problem(0, 5, 0, 0, 0))
-        self.assertIn("to be read", problem(0, 0, 1, 0, 0))
+        self.assertEqual(problem(0, 0, 0, 0), "")
+        self.assertIn("power", problem(1, 0, 0, 0))
+        self.assertIn("lit", problem(0, 5, 0, 0))
+        self.assertIn("to be read", problem(0, 0, 1, 0))
 
-    def test_a_caption_counts_only_if_it_can_be_seen(self):
-        for wanted, caption in (("a caption", 1), ("no caption", 0)):
-            problem = lambda *seen: target.screen_problem(wanted, 1, *seen)  # noqa: B023, E731
-            self.assertEqual(problem(1, 5, 1, 1, caption), "")
-            self.assertIn("expected", problem(1, 5, 1, 1, 1 - caption))
-            for unseen in ((0, 5, 1, 1), (1, 0, 1, 1), (1, 5, 1, 0)):
-                self.assertIn("off or black", problem(*unseen, caption))
+    def test_on_means_a_picture_that_can_be_seen(self):
+        problem = lambda *seen: target.screen_problem("the screen on", 1, *seen)  # noqa: E731
+        self.assertEqual(problem(1, 5, 1, 1), "")
+        for unseen in ((0, 5, 1, 1), (1, 0, 1, 1), (1, 5, 1, 0)):
+            self.assertIn("off or black", problem(*unseen))
 
     def test_a_light_that_cannot_be_read_is_a_rig_problem(self):
-        for wanted in ("the screen on", "the screen off", "a caption"):
+        for wanted in ("the screen on", "the screen off"):
             for panels, light in ((0, 5), (1, -1)):
                 with self.assertRaises(RigError):
-                    target.screen_problem(wanted, panels, 0, light, 0, 0, 0)
+                    target.screen_problem(wanted, panels, 0, light, 0, 0)
 
     def watch(self, power=0.0, memory=0.0, looks=None):
         """Each was dark from the time given on. `looks` are the times, if not every tenth of a second."""
@@ -539,7 +537,7 @@ class Pace(unittest.TestCase):
         return done, group.screen_problems
 
     def test_the_screen_is_checked_after_the_rest_of_held_words(self):
-        lines = 'expect paused "A"\npress Shift\npress Shift\nexpect the rest\nexpect a caption'
+        lines = 'expect paused "A"\npress Shift\npress Shift\nexpect the rest\nexpect the screen on'
         events = [("queued", 100), ("started", 200), ("finished", 1500)]
         self.assertEqual(self.pace(lines, events, "none"), (True, [(7, "none")]))
 

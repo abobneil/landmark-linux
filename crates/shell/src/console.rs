@@ -11,7 +11,6 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
-use headland_shell::captions::Caption;
 use headland_shell::light::Request;
 use headland_shell::picture::Picture;
 use headland_shell::shell::{Event, Machine};
@@ -95,8 +94,8 @@ impl Console {
 }
 
 impl Machine for Console {
-    fn show(&mut self, picture: Picture, caption: Option<Caption>) {
-        self.screen.show(picture, caption);
+    fn show(&mut self, picture: Picture) {
+        self.screen.show(picture);
     }
 
     fn ask_screen(&mut self, request: Request) {

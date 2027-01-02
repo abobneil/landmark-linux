@@ -9,7 +9,6 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use headland_shell::captions::Caption;
 use headland_shell::light::Request;
 use headland_shell::picture::Picture;
 use headland_shell::preferences::Preferences;
@@ -30,7 +29,6 @@ const CONTROL: u16 = 29;
 const SHIFT: u16 = 42;
 const ALT: u16 = 56;
 const X: u16 = 45;
-const V: u16 = 47;
 const H: u16 = 35;
 const F1: u16 = 59;
 const F2: u16 = 60;
@@ -47,7 +45,6 @@ const INSERT: u16 = 110;
 struct Consoles {
     shown: Vec<u8>,
     /// What the screen was told.
-    captions: Vec<Option<String>>,
     requests: Vec<Request>,
 }
 
@@ -56,10 +53,7 @@ struct FakeMachine {
 }
 
 impl Machine for FakeMachine {
-    fn show(&mut self, _picture: Picture, caption: Option<Caption>) {
-        let words = caption.map(|caption| caption.lines(usize::MAX).concat());
-        self.consoles.lock().unwrap().captions.push(words);
-    }
+    fn show(&mut self, _picture: Picture) {}
 
     fn ask_screen(&mut self, request: Request) {
         self.consoles.lock().unwrap().requests.push(request);
@@ -579,21 +573,6 @@ fn a_failure_keeps_the_screen_as_the_person_wants_it() {
     assert!(!screen(true));
     assert!(!after_shell(&folder, "0", "true"));
     assert!(!screen(false));
-}
-
-#[test]
-fn captions_go_with_the_words_while_they_are_on() {
-    let folder = TempFolder::new();
-    let mut rig = Rig::start(&folder, Device::Playing, true);
-    press_all(&mut rig, &[INSERT, ALT, V]);
-    rig.press(DOWN);
-    press_all(&mut rig, &[INSERT, ALT, V]);
-    rig.press(DOWN);
-    let on = |words: &str| Some(words.to_string());
-    assert_eq!(
-        rig.consoles.lock().unwrap().captions,
-        [None, on("Captions on"), on("Settings, 2 of 4"), None, None]
-    );
 }
 
 #[test]

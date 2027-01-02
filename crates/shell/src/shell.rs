@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use headland_speech::alsa::SoundDevice;
 use headland_speech::{Health, Progress, Returned, Speaker};
 
-use crate::captions::Caption;
 use crate::keys::Keyboard;
 use crate::light::{OFF, Request};
 use crate::messages::{
@@ -37,8 +36,7 @@ pub const LAST_WORDS: Duration = Duration::from_secs(28);
 
 /// The parts of the computer the shell acts on, apart from sound.
 pub trait Machine {
-    /// Without a caption only the picture is shown.
-    fn show(&mut self, picture: Picture, caption: Option<Caption>);
+    fn show(&mut self, picture: Picture);
 
     /// What the screen has to be like from now on. Returns at once. The answer
     /// comes as `Event::ScreenTurned` with the number of the request.
@@ -573,10 +571,6 @@ impl<M: Machine> Shell<M> {
         }
         let cursor = self.session.cursor();
         let hints = self.session.hints();
-        let caption = self.session.captions();
-        let caption =
-            caption.then(|| Caption::new(self.session.last_words().into(), self.progress.clone()));
-        self.machine
-            .show(Picture::new(&place, cursor, &hints), caption);
+        self.machine.show(Picture::new(&place, cursor, &hints));
     }
 }

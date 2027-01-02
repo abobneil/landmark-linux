@@ -2,7 +2,7 @@
 //!
 //! The picture is rows of text, which `drawing.rs` turns into dots. It holds
 //! the same things in the same order as speech and marks the thing the person
-//! is on. The words being spoken are not part of it: captions float over it.
+//! is on.
 
 use headland_structure::{Content, Place};
 
@@ -109,7 +109,7 @@ impl Picture {
 
 /// Breaks text into rows at spaces. The first row starts with `marker`, the
 /// others are indented to match. Leaves out what is not a letter to show.
-pub fn wrap(text: &str, width: usize, marker: &str) -> Vec<String> {
+fn wrap(text: &str, width: usize, marker: &str) -> Vec<String> {
     let indent = " ".repeat(marker.chars().count());
     let room = width.saturating_sub(indent.len()).max(1);
     let mut rows = Vec::new();

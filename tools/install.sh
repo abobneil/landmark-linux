@@ -15,7 +15,6 @@
 #                          sound card and the number of a device: plughw:0,3
 #   HEADLAND_SPEECH_TRACE  record everything spoken and typed in this file
 #   HEADLAND_SHUT_DOWN     "reboot" on a test machine that nobody can turn on
-#   HEADLAND_CAPTIONS      "always" shows the words being spoken from the start
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [ -f local.env ]; then
@@ -50,7 +49,7 @@ install "$program" "$staging/usr/lib/headland/"
 # The letters of the picture are in the program, and their license asks for this.
 install -D crates/shell/font/OFL.TXT "$staging/usr/share/doc/headland/letters-license.txt"
 mkdir -p "$staging/etc/headland"
-for name in HEADLAND_AUDIO_DEVICE HEADLAND_SPEECH_TRACE HEADLAND_SHUT_DOWN HEADLAND_CAPTIONS; do
+for name in HEADLAND_AUDIO_DEVICE HEADLAND_SPEECH_TRACE HEADLAND_SHUT_DOWN; do
     if [ -n "${!name:-}" ]; then
         echo "$name=${!name}"
     fi
