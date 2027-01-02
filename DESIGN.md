@@ -37,6 +37,32 @@ No part of the interface counts as finished until the blind tester is faster in 
 
 The first release takes input from the keyboard only. Using Headland by voice comes later. Braille output is part of the design from the start, but Headland will not claim that braille works until a braille user has tested it.
 
+## Setting up on the first day
+
+The first time Headland starts, it asks how the owner wants to use it, before anything else has to be learned. Nobody should have to search through Settings to get a computer that suits them.
+
+- Every question is spoken, and every answer can be heard before it is chosen. The voice and its speed come first, because all other questions depend on them.
+- It then asks only about settings that change how the whole computer behaves, such as the sound device, how much is read while typing, whether the screen starts on or off, what the volume keys change and what media does while Headland speaks.
+- Each question has a recommended answer that one key accepts. A question can be skipped, and so can all the rest.
+- The commands that help anywhere are practised on the way: stopping the speech, "where am I" and "what can I do here".
+- Nothing is final. Every answer is an ordinary setting, and the setup can be started again from Settings.
+
+Once Headland supports more than one user, each account has settings of its own. The same setup then runs the first time a new user signs in, and it changes nothing for the others.
+
+## Playing sound and video
+
+This covers music, podcasts, talking books and the sound of videos. None of it is built yet. One rule stands above the others: nothing that plays may drown out Headland's voice.
+
+- **Two volumes.** Speech and media each have their own. The volume keys change the speech, and together with the command key they change the media. Headland says which one it was, for example "Media volume 40".
+- **Media makes room for speech.** Music and videos get quieter while Headland speaks. Podcasts and talking books pause and go on from a moment earlier, because two voices at once are hard to follow.
+- **The owner can change both.** One setting decides whether the volume keys always change the speech or change whatever is playing. Another decides whether spoken media pauses or only gets quieter.
+- **The play and pause key works everywhere,** whatever app the owner is in. The key that stops speech stops only Headland's voice.
+- **One thing plays at a time.** Starting a podcast pauses the music.
+- **The volume of media is limited by the volume of speech,** so that speech can always be heard over it.
+- **Audio description** in a video is turned on by itself if there is one.
+
+Speech has the sound device to itself today. The part that mixes speech and media comes with the first app that plays something, and it must not delay speech.
+
 ## What Headland owns and what it adopts
 
 The rule: own everything the person touches and everything that enforces trust. Adopt what they never touch.
@@ -166,13 +192,16 @@ No computer's firmware speaks today. Installing Headland therefore needs a sight
 ## What comes first
 
 1. A sealed image built on Debian starts on the development laptop, and Headland's shell speaks, with a launcher, settings, help, a command that turns the screen off and a passing sound check.
-2. The notes app, which is the blind tester's first test.
-3. Files and reading.
-4. The browser, the first large app.
-5. Email.
-6. Office documents.
+2. The setup on the first day, with the settings that exist by then. It grows with every new setting that belongs in it.
+3. The notes app, which is the blind tester's first test.
+4. Files and reading.
+5. The browser, the first large app.
+6. Email.
+7. Office documents.
 
-The order after the second step may change with what the tester uses most.
+More than one user on a computer comes later and has no place in this order yet.
+
+The order after the third step may change with what the tester uses most.
 
 ## Later: using Headland by voice
 
