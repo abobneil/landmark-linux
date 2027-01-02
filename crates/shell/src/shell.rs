@@ -221,9 +221,10 @@ impl<M: Machine> Shell<M> {
             Event::ScreenTurned { on, worked } => {
                 let words = self.session.screen_turned(on, worked);
                 self.saved.keep_screen(self.session.is_screen_wanted());
-                self.messages.remove(SCREEN_NOT_ON);
-                self.messages.remove(SCREEN_NOT_OFF);
                 if worked {
+                    // The screen goes off by itself after it did not go on.
+                    self.messages
+                        .remove(if on { SCREEN_NOT_ON } else { SCREEN_NOT_OFF });
                     self.say(words);
                 } else {
                     self.tell(words);
@@ -336,6 +337,8 @@ impl<M: Machine> Shell<M> {
             Some(Effect::Screen(on)) => {
                 // First, so that it also counts if the shell ends here.
                 self.saved.keep_screen(on);
+                self.messages.remove(SCREEN_NOT_ON);
+                self.messages.remove(SCREEN_NOT_OFF);
                 self.speaker.sound_working();
                 self.machine.turn_screen(on);
             }
