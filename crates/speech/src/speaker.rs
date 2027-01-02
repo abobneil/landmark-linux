@@ -14,7 +14,8 @@
 //! The person can choose the device, and a choice can be wrong: unplugged, or
 //! in use by something else. So the shell names others too. If a device does not
 //! play for 3 seconds, the thread tries the next one, round and round until one
-//! does.
+//! does. The shell always names all that the person could hear, also when it
+//! only learns something new: the thread keeps no list of its own.
 //!
 //! Each voice works on a thread of its own, see worker.rs. There can be several,
 //! the preferred one first. The first that is ready speaks. One that fails is
@@ -75,7 +76,11 @@ const RETRY: Duration = Duration::from_millis(20);
 
 /// How long a device may not play before the next one is tried. Less than it
 /// takes the watchdog, and more than a sound card needs to appear.
-const SEARCH: Duration = Duration::from_secs(3);
+const SEARCH: Duration = if cfg!(any(test, feature = "testing")) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(3)
+};
 
 /// Words can be heard again after they could not.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,7 +112,7 @@ impl From<Vec<i16>> for Signal {
 
 enum Message {
     Say(Job),
-    Use(Vec<String>),
+    Use { devices: Vec<String>, choice: u64 },
 }
 
 struct Job {
@@ -138,8 +143,14 @@ pub struct Speaker {
     shared: Arc<Shared>,
     last_id: u64,
     generation: u64,
+    /// The device that plays as far as the shell knows, or that it asked for.
+    device: String,
+    /// Whether that one has yet to play.
+    is_changing: bool,
     /// How often a device was asked for.
     choice: u64,
+    /// What the thread knows.
+    devices: Vec<String>,
     /// Of the last words.
     volume: u32,
 }
@@ -196,6 +207,7 @@ impl Speaker {
         });
         let (messages, inbox) = channel();
         let for_player = shared.clone();
+        let (device, all) = (devices[0].clone(), devices.clone());
         thread::Builder::new()
             .name("speech".into())
             .spawn(move || {
@@ -221,7 +233,10 @@ impl Speaker {
             shared,
             last_id,
             generation: 0,
+            device,
+            is_changing: false,
             choice: 0,
+            devices: all,
             volume: Manner::default().volume,
         }
     }
@@ -251,20 +266,49 @@ impl Speaker {
         progress
     }
 
-    /// Goes to the first of these devices, as in `start`. What is said before
+    /// Uses these from now on, as in `start`. If the first is not the one that
+    /// `device` names, the speaker goes there, and what is said before
     /// `on_return` is called is lost.
     pub fn use_devices(&mut self, devices: Vec<String>) {
-        self.choice += 1;
-        let _ = self.messages.send(Message::Use(devices));
+        if devices[0] != self.device {
+            self.device.clone_from(&devices[0]);
+            self.is_changing = true;
+            self.choice += 1;
+        } else if devices == self.devices {
+            return;
+        }
+        self.devices.clone_from(&devices);
+        let choice = self.choice;
+        let _ = self.messages.send(Message::Use { devices, choice });
     }
 
-    /// The caller knows that a lost device is back. What it says from now on
-    /// can be heard. Not so if the answer is no: then another device was asked
-    /// for since, and `on_return` is called again for that one.
+    /// Those given last.
+    pub fn devices(&self) -> &[String] {
+        &self.devices
+    }
+
+    /// The device that plays, or the one that was asked for since.
+    pub fn device(&self) -> &str {
+        &self.device
+    }
+
+    /// Whether the speaker is on its way to that device.
+    pub fn is_changing(&self) -> bool {
+        self.is_changing
+    }
+
+    /// The caller knows that there is sound again. What it says from now on can
+    /// be heard. Not so if the answer is no: then another device was asked for
+    /// since, and `on_return` is called again for that one.
     #[must_use]
     pub fn returned(&mut self, returned: &Returned) -> bool {
+        if returned.choice != self.choice {
+            return false;
+        }
         self.generation = returned.generation;
-        returned.choice == self.choice
+        self.device.clone_from(&returned.device);
+        self.is_changing = false;
+        true
     }
 
     /// Makes a short sound that says: the key was heard, and the answer takes
@@ -363,15 +407,7 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
             loop {
                 match self.inbox.try_recv() {
                     Ok(Message::Say(job)) => self.queue.push_back(job),
-                    Ok(Message::Use(devices)) => {
-                        self.devices = devices;
-                        while self.output.is_ready()
-                            && let Some(piece) = self.next_piece()
-                            && self.output.idle(&piece).is_ok()
-                        {}
-                        self.output.was_chosen();
-                        self.change_device(0);
-                    }
+                    Ok(Message::Use { devices, choice }) => self.use_devices(devices, choice),
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return,
                 }
@@ -416,6 +452,30 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
             }
             thread::sleep(RETRY);
         }
+    }
+
+    fn use_devices(&mut self, devices: Vec<String>, choice: u64) {
+        self.devices = devices;
+        let is_chosen = self.output.choose(choice);
+        let here = self.output.device();
+        match self.devices.iter().position(|device| device == here) {
+            // Went there by itself before the shell asked for it.
+            Some(0) if is_chosen && self.output.is_ready() => self.output.ask_for_words(),
+            Some(0) => {}
+            // May have gone on by itself since the shell heard of a device.
+            Some(device) if !is_chosen => {
+                self.device = device;
+                return;
+            }
+            _ => {
+                while self.output.is_ready()
+                    && let Some(piece) = self.next_piece()
+                    && self.output.idle(&piece).is_ok()
+                {}
+                self.change_device(0);
+            }
+        }
+        self.device = 0;
     }
 
     fn change_device(&mut self, device: usize) {
@@ -1298,6 +1358,34 @@ mod tests {
         assert!(!rig.speaker.returned(&late));
         until("return", || rig.returns() == 2);
         rig.hear_of_return();
+    }
+
+    #[test]
+    fn a_new_list_does_not_disturb_a_device_that_plays() {
+        let mut rig = Rig::new(Device::Playing);
+        let hold = rig.sound.hold_words(20);
+        rig.speaker.say(&"a".repeat(30), Manner::default());
+        hold.wait();
+        rig.use_devices(&[FakeSound::USUAL, FakeSound::OTHER]);
+        drop(hold);
+        rig.speaker.say("b", Manner::default());
+        rig.speaker.wait(LONG);
+        assert_eq!(rig.sound.heard(), "a".repeat(30) + "b");
+        assert_eq!(rig.returns(), 0);
+
+        // The new device counts.
+        rig.sound.unplug(FakeSound::USUAL);
+        until("return", || rig.returns() == 1);
+        assert_eq!(rig.sound.name(), FakeSound::OTHER);
+        // It is asked for before the shell knows that it plays already.
+        rig.use_devices(&[FakeSound::OTHER]);
+        let late = rig.returns.lock().unwrap()[0].clone();
+        assert!(!rig.speaker.returned(&late) && rig.speaker.is_changing());
+        until("return", || rig.returns() == 2);
+        rig.hear_of_return();
+        rig.speaker.say("c", Manner::default());
+        rig.speaker.wait(LONG);
+        assert!(rig.sound.heard().ends_with('c'));
     }
 
     #[test]

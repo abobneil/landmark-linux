@@ -79,16 +79,13 @@ pub struct Shell<M> {
     keeper: Keeper,
     /// What was given to the keeper last.
     kept: Settings,
-    /// The device that the speaker plays on or goes to.
-    device: String,
-    /// Whether the speaker is on its way to another device.
-    changing_device: bool,
-    /// The words that wait for it.
+    /// The words that wait for another sound device.
     waiting: Option<String>,
     last_key: Instant,
     messages: Messages,
-    /// How far the last words were heard.
+    /// How far the last words were heard, and on which sound device.
     progress: Arc<Progress>,
+    said_on: String,
     /// The first words in the shell's own console. They wait if the person is
     /// at another one.
     greeting: Option<fn(&mut Session) -> String>,
@@ -118,20 +115,12 @@ impl<M: Machine> Shell<M> {
             messages.add(message);
             greeting = Session::arrive;
         }
-        let (kept, device, is_usual) = {
-            let preferences = session.preferences();
-            let device = preferences.sounding_device();
-            (
-                preferences.kept().clone(),
-                device.to_string(),
-                preferences.is_usual(device),
-            )
-        };
-        if saved.is_device_dropped() {
+        let kept = session.preferences().kept().clone();
+        if session.preferences().is_other_device() {
             messages.add(OTHER_DEVICE);
         }
-        if !is_usual {
-            saved.begin_device(&device);
+        if !session.preferences().is_usual(speaker.device()) {
+            saved.begin_device(speaker.device());
         }
         let mut shell = Self {
             session,
@@ -143,12 +132,11 @@ impl<M: Machine> Shell<M> {
             going_to: None,
             keeper,
             kept,
-            device,
-            changing_device: false,
             waiting: None,
             last_key: Instant::now(),
             messages,
             progress: Arc::default(),
+            said_on: String::new(),
             greeting: Some(greeting),
         };
         if in_front {
@@ -184,8 +172,9 @@ impl<M: Machine> Shell<M> {
 
     /// To be called often: some things happen because nothing else does.
     pub fn tick(&mut self, now: Instant) {
+        self.note_what_was_heard();
         // Only a device that hangs keeps its note. See `Saved::begin_device`.
-        if !self.changing_device && self.speaker.health() == Health::Working {
+        if !self.speaker.is_changing() && self.speaker.health() == Health::Working {
             self.saved.end_device();
         }
         if self.was_heard() {
@@ -201,13 +190,27 @@ impl<M: Machine> Shell<M> {
         {
             let words = self.session.give_up_change();
             self.stop_speech();
-            self.follow_preferences();
             self.say(&words);
         }
+        self.follow_preferences();
     }
 
     /// Breaks when the computer should be shut down.
     pub fn take(&mut self, event: Event) -> ControlFlow<()> {
+        self.note_what_was_heard();
+        let result = self.handle(event);
+        self.follow_preferences();
+        result
+    }
+
+    /// A sound device counts only if words were played on that very one.
+    fn note_what_was_heard(&mut self) {
+        if self.was_heard() || self.progress.reached() > 0 {
+            self.session.heard_on(&self.said_on);
+        }
+    }
+
+    fn handle(&mut self, event: Event) -> ControlFlow<()> {
         match event {
             // Typed before the switch, or meant for the other console.
             Event::Key { .. } if self.away => {}
@@ -236,50 +239,49 @@ impl<M: Machine> Shell<M> {
                 Some(words) => self.say(&words),
                 None => self.draw(),
             },
-            Event::SoundReturned(returned) => {
-                if !self.speaker.returned(&returned) {
-                    return ControlFlow::Continue(());
-                }
-                // The speaker has dropped all words from before.
-                self.messages.speech_ended();
-                let before = std::mem::replace(&mut self.device, returned.device);
-                let changed = std::mem::take(&mut self.changing_device);
-                let waiting = self.waiting.take();
-                let (has_failed, is_wanted) = {
-                    let preferences = self.session.preferences();
-                    let is_other = self.device != preferences.sounding_device();
-                    (
-                        is_other && preferences.is_trying_device(),
-                        self.device == preferences.device(),
-                    )
-                };
-                if has_failed {
-                    let words = self.session.device_failed(&self.device);
-                    self.say(&words);
-                    return ControlFlow::Continue(());
-                }
-                self.session.plays_on(&self.device);
-                if is_wanted {
-                    self.messages.remove(OTHER_DEVICE);
-                } else if self.device != before {
-                    self.messages.add(OTHER_DEVICE);
-                }
-                if let Some(words) = waiting {
-                    self.say(&words);
-                } else if changed {
-                    // The person stopped the words, but not these.
-                    self.tell_the_rest();
-                } else if !self.away {
-                    let words = self.session.where_am_i();
-                    self.say_after_messages(&words);
-                } else if !self.was_heard() {
-                    // Most likely they say how to come back.
-                    let words = self.session.last_words().to_string();
-                    self.say(&words);
-                }
-            }
+            Event::SoundReturned(returned) => self.sound_returned(&returned),
         }
         ControlFlow::Continue(())
+    }
+
+    fn sound_returned(&mut self, returned: &Returned) {
+        let before = self.speaker.device().to_string();
+        let changed = self.speaker.is_changing();
+        if !self.speaker.returned(returned) {
+            return;
+        }
+        // The speaker has dropped all words from before.
+        self.messages.speech_ended();
+        let mut waiting = self.waiting.take();
+        let here = &*returned.device;
+        let has_failed = {
+            let preferences = self.session.preferences();
+            preferences.is_trying_device() && preferences.playing() != here
+        };
+        if has_failed {
+            waiting = Some(self.session.device_failed(here));
+        }
+        self.session.plays_on(here);
+        {
+            let preferences = self.session.preferences();
+            let is_new = here != before && !has_failed || preferences.heard() != Some(here);
+            if is_new && preferences.is_other_device() {
+                self.messages.add(OTHER_DEVICE);
+            }
+        }
+        if let Some(words) = waiting {
+            self.say(&words);
+        } else if changed {
+            // The person stopped the words, but not these.
+            self.tell_the_rest();
+        } else if !self.away {
+            let words = self.session.where_am_i();
+            self.say_after_messages(&words);
+        } else if !self.was_heard() {
+            // Most likely they say how to come back.
+            let words = self.session.last_words().to_string();
+            self.say(&words);
+        }
     }
 
     fn change_console(&mut self, away: bool) {
@@ -297,7 +299,6 @@ impl<M: Machine> Shell<M> {
             return;
         }
         self.session.forget_change();
-        self.follow_preferences();
         let words = match asked {
             Some((number, _)) => self.session.went_to_console(number),
             // Somebody else did it, or it took too long.
@@ -323,11 +324,6 @@ impl<M: Machine> Shell<M> {
             // This is another try.
             self.messages.remove(SHUT_DOWN_FAILED);
         }
-        if self.session.preferences().sounding_device() != self.device {
-            // The device that answers has to open first.
-            self.speaker.sound_working();
-        }
-        self.follow_preferences();
         if let Some(words) = reaction.say {
             self.say(&words);
         }
@@ -359,19 +355,21 @@ impl<M: Machine> Shell<M> {
         ControlFlow::Continue(())
     }
 
-    /// Hands over what changed in the preferences: the device to the speaker,
+    /// Hands over what changed in the preferences: the devices to the speaker,
     /// and what the person wants to keep to the disk.
     fn follow_preferences(&mut self) {
         let preferences = self.session.preferences();
-        let device = preferences.sounding_device();
-        if device != self.device {
+        let device = preferences.playing();
+        if device != self.speaker.device() {
             if !preferences.is_usual(device) {
                 self.saved.begin_device(device);
             }
-            self.device = device.into();
-            self.changing_device = true;
+            // The device that answers has to open first.
+            self.speaker.sound_working();
+        }
+        self.speaker.use_devices(preferences.devices());
+        if !preferences.is_other_device() && !preferences.is_trying_device() {
             self.messages.remove(OTHER_DEVICE);
-            self.speaker.use_devices(preferences.devices());
         }
         if *preferences.kept() != self.kept {
             self.kept = preferences.kept().clone();
@@ -389,7 +387,7 @@ impl<M: Machine> Shell<M> {
     fn tell(&mut self, message: &'static str) {
         self.messages.add(message);
         // Otherwise it comes with the words that are said then.
-        if !self.away && !self.changing_device {
+        if !self.away && !self.speaker.is_changing() {
             self.tell_the_rest();
         }
     }
@@ -403,19 +401,21 @@ impl<M: Machine> Shell<M> {
 
     /// Says words, and then what the person still has to get.
     fn say(&mut self, words: &str) {
+        self.follow_preferences();
         let messages = self.messages_for(words);
         self.speak(spoken::both(words, &messages));
     }
 
     /// For words about where the person is. What happened explains them.
     fn say_after_messages(&mut self, words: &str) {
+        self.follow_preferences();
         let messages = self.messages_for(words);
         self.speak(spoken::both(&messages, words));
     }
 
     /// Words that wait for a device get them later.
     fn messages_for(&self, words: &str) -> String {
-        if self.changing_device {
+        if self.speaker.is_changing() {
             return String::new();
         }
         self.messages.missing_in(words)
@@ -424,11 +424,12 @@ impl<M: Machine> Shell<M> {
     /// Speaks first, then draws.
     fn speak(&mut self, words: String) {
         self.session.said(&words);
-        self.progress = if self.changing_device {
+        self.progress = if self.speaker.is_changing() {
             let before = self.waiting.take().unwrap_or_default();
             self.waiting = Some(spoken::both(&before, &words));
             Arc::default()
         } else {
+            self.said_on = self.speaker.device().into();
             let progress = self.speaker.say(&words, self.session.manner());
             self.messages.were_said(&words, &progress);
             progress

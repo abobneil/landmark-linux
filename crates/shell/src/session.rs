@@ -187,8 +187,10 @@ impl Session {
     /// The first words after the computer starts. With a sound device that the
     /// person never confirmed, they ask for that.
     pub fn greeting(&mut self) -> String {
-        let is_known = self.preferences().is_device_known();
-        self.asking = !is_known;
+        self.asking = {
+            let preferences = self.preferences();
+            !preferences.is_device_known() && preferences.playing() == preferences.device()
+        };
         let question = if self.asking { QUESTION } else { "" };
         let words = format!("Headland. {} {question}", self.arrival());
         self.remember(words.trim_end().into())
@@ -317,7 +319,7 @@ impl Session {
         match action {
             Action::Stop | Action::Pause | Action::CommandKey | Action::Repeat => {}
             _ if std::mem::take(&mut self.asking) && action == Action::Choose => {
-                self.change_preferences().device_was_heard();
+                self.change_preferences().confirm_device();
                 return Reaction::say(self.arrival());
             }
             _ => {}
@@ -554,10 +556,15 @@ impl Session {
 
     /// The speaker found sound on this device.
     pub fn plays_on(&mut self, device: &str) {
-        self.change_preferences().go_to(device);
+        self.change_preferences().plays_on(device);
         // The question is about the device that the person wants.
         let is_that = self.preferences().device() == device;
         self.asking &= is_that;
+    }
+
+    /// The person heard words on this device.
+    pub fn heard_on(&mut self, device: &str) {
+        self.change_preferences().heard_on(device);
     }
 
     /// The sound device that is being tried does not play. This one does.

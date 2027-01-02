@@ -113,7 +113,8 @@ fn main() {
         },
     );
     if only_check {
-        preferences.device_was_heard();
+        preferences.heard_on(&device);
+        preferences.confirm_device();
         let session = Session::new(preferences, 1);
         let keeper = Keeper::new(None, |_| {});
         let shell = Shell::start(session, speaker, NoConsole, saved, keeper, true);

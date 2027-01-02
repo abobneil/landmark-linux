@@ -1053,6 +1053,7 @@ fn words_wait_for_a_new_sound_device() {
     rig.press(ENTER);
     rig.press(RIGHT);
     rig.change_device(OTHER);
+    rig.hears("Screen. If you hear these words clearly, press Enter.");
     rig.press(ENTER);
     rig.hears("Kept. Screen.");
     rig.saved_settings(&format!("sound_device={OTHER}\nheard_device={OTHER}\n"));
@@ -1243,9 +1244,76 @@ fn nobody_is_left_silent_while_any_device_plays() {
     let here = "Settings, list, opened from Launcher. Sound device, Screen, 6 of 7.";
     rig.hears(&format!("{other} {here}"));
     // Nor is this one the end of it.
+    rig.sound.plug_in(OTHER);
     rig.sound.unplug(USUAL);
     rig.change_device(OTHER);
     rig.hears(here);
+}
+
+#[test]
+fn a_trial_that_fails_leaves_the_chosen_sound_device_in_reach() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    rig.change_setting(5);
+    rig.press(RIGHT);
+    rig.change_device(OTHER);
+    rig.hears("Screen. If you hear these words clearly, press Enter.");
+    rig.press(ENTER);
+    rig.sound.unplug(OTHER);
+    rig.change_device(USUAL);
+    rig.hears(
+        "Your sound device does not play. This is another one. \
+         Settings, list, opened from Launcher. Sound device, Screen, 6 of 7.",
+    );
+    rig.press(ENTER);
+    rig.press(RIGHT);
+    rig.change_device(USUAL);
+    rig.hears("That sound device does not play. Back to Speakers or headphones.");
+    rig.sound.plug_in(OTHER);
+    rig.sound.unplug(USUAL);
+    rig.change_device(OTHER);
+    rig.hears("Settings, list, opened from Launcher. Sound device, Screen, 6 of 7.");
+}
+
+#[test]
+fn only_a_sound_device_that_was_heard_can_be_confirmed() {
+    let missing = FakeSound::MISSING;
+    let settings = format!("sound_device={missing}");
+    let is_confirmed = |folder: &TempFolder| {
+        let text = std::fs::read_to_string(folder.join("settings")).unwrap();
+        text.contains(&format!("heard_device={missing}"))
+    };
+    // On coming back from another console.
+    let folder = TempFolder::new();
+    std::fs::write(folder.join("settings"), &settings).unwrap();
+    let mut rig = Rig::start(&folder, Device::Playing, false);
+    rig.change_device(USUAL);
+    rig.take(Event::Returned);
+    rig.hears(&format!(
+        "Your sound device does not play. This is another one. {GREETING}"
+    ));
+    rig.press(ENTER);
+    rig.hears("Notes. This is not built yet. Press Escape to go back.");
+    // By keeping it as it is.
+    rig.press(ESCAPE);
+    rig.change_setting(5);
+    rig.hears("Sound device, Jabra Link 380. Enter to keep. Escape to cancel.");
+    rig.press(ENTER);
+    rig.hears("Kept. Jabra Link 380.");
+    // Before it had the time to speak.
+    rig.press(ENTER);
+    rig.press(RIGHT);
+    rig.press(LEFT);
+    rig.press(ENTER);
+    rig.change_device(USUAL);
+    rig.hears("Kept. Jabra Link 380. Your sound device does not play. This is another one.");
+    rig.press(DOWN);
+    rig.press(ENTER);
+    rig.press(RIGHT);
+    rig.press(ENTER);
+    rig.saved_settings("screen_at_startup=off");
+    assert!(!is_confirmed(&folder));
 }
 
 #[test]

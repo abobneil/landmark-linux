@@ -59,7 +59,8 @@ fn code(key: &str) -> u16 {
 /// A session whose sound device the person knows.
 fn session(settings: Settings) -> Session {
     let mut preferences = Preferences::new(settings, USUAL, || {});
-    preferences.device_was_heard();
+    preferences.heard_on(USUAL);
+    preferences.confirm_device();
     preferences.devices_found(devices());
     Session::new(preferences, 1)
 }
@@ -369,8 +370,9 @@ fn another_sound_device_has_to_be_heard() {
         .press("right", &format!("Jabra Link 380. {QUESTION}"))
         .press("right", &format!("Speakers or headphones. {QUESTION}"))
         .press("right", &format!("Screen. {QUESTION}"));
-    assert_eq!(person.session.preferences().sounding_device(), OTHER);
+    assert_eq!(person.session.preferences().playing(), OTHER);
     assert_eq!(person.session.preferences().devices(), [OTHER, USUAL]);
+    person.session.heard_on(OTHER);
     person.press("enter", "Kept. Screen.").press(
         "insert+tab",
         "Settings, list, opened from Launcher. Sound device, Screen, 6 of 7.",
@@ -390,6 +392,7 @@ fn asks_once_whether_a_new_sound_device_is_heard() {
     };
     let words = format!("Headland. Launcher. Notes, 1 of 4. {QUESTION}");
     assert_eq!(person.session.greeting(), words);
+    person.session.heard_on(USUAL);
     person
         .press_in_silence("control")
         .press("insert+x", &words)
@@ -450,9 +453,9 @@ fn speech_can_be_brought_back_without_hearing_anything() {
     let mut person = Person::changing("Sound device", "Speakers or headphones");
     person.react("right");
     person.react("enter");
-    assert_eq!(person.session.preferences().sounding_device(), OTHER);
+    assert_eq!(person.session.preferences().playing(), OTHER);
     person.press("insert+control+r", RESTORED);
-    assert_eq!(person.session.preferences().sounding_device(), USUAL);
+    assert_eq!(person.session.preferences().playing(), USUAL);
 
     // Other settings stay as they are.
     let mut person = Person::changing("Punctuation", "some");

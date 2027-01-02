@@ -114,9 +114,14 @@ impl<S: Sound, F: FnMut(Returned)> Output<S, F> {
         });
     }
 
-    /// The next change is the shell's own.
-    pub fn was_chosen(&mut self) {
-        self.choice += 1;
+    /// The shell asked for a device so many times. Answers whether it did so
+    /// since the last call.
+    pub fn choose(&mut self, choice: u64) -> bool {
+        std::mem::replace(&mut self.choice, choice) != choice
+    }
+
+    pub fn device(&self) -> &str {
+        &self.device
     }
 
     /// Goes to another device. It has to prove itself like one that was lost.

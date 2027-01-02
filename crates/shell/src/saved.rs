@@ -28,7 +28,6 @@ pub struct Saved {
     complained: bool,
     /// The sound device that the note names, while there is one.
     device: Option<String>,
-    device_dropped: bool,
     /// Whether the note about the voice is there.
     voice_note: bool,
 }
@@ -80,7 +79,6 @@ impl Saved {
             last: None,
             complained: false,
             device: None,
-            device_dropped: false,
             voice_note: false,
         }
     }
@@ -158,13 +156,7 @@ impl Saved {
             let _ = std::fs::remove_file(path);
             note
         });
-        self.device_dropped = note.as_deref() == Some(device);
-        self.device_dropped
-    }
-
-    /// Whether `did_hang` said so.
-    pub fn is_device_dropped(&self) -> bool {
-        self.device_dropped
+        note.as_deref() == Some(device)
     }
 
     fn device_note(&self) -> Option<PathBuf> {

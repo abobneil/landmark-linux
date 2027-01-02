@@ -116,7 +116,8 @@ pub enum Device {
     Hung,
 }
 
-/// Two devices to choose from, and one that is gone when it is used.
+/// Two devices to choose from, and one that is gone when it is used, unless it
+/// is plugged in.
 pub fn devices() -> Vec<SoundDevice> {
     let device = |number: u32, name: &str, words: &str| SoundDevice {
         name: name.into(),
@@ -139,8 +140,8 @@ pub struct FakeSound {
 struct State {
     device: Device,
     name: String,
-    /// The name of a device that is not there for now.
-    unplugged: String,
+    /// The names of devices that are not there for now.
+    unplugged: Vec<String>,
     buffer: VecDeque<i16>,
     heard: Vec<i16>,
     /// How many pieces of words it has taken since it opened.
@@ -183,7 +184,7 @@ impl FakeSound {
             state: Arc::new(Mutex::new(State {
                 device,
                 name: String::new(),
-                unplugged: String::new(),
+                unplugged: vec![Self::MISSING.into()],
                 buffer: VecDeque::new(),
                 heard: Vec::new(),
                 words: 0,
@@ -198,14 +199,17 @@ impl FakeSound {
         self.lock().device = device;
     }
 
-    /// Takes this device away, and brings back the one that was away before.
     pub fn unplug(&self, name: &str) {
-        self.lock().unplugged = name.into();
+        self.lock().unplugged.push(name.into());
+    }
+
+    pub fn plug_in(&self, name: &str) {
+        self.lock().unplugged.retain(|other| other != name);
     }
 
     pub const USUAL: &str = "plughw:Fake,0";
     pub const OTHER: &str = "plughw:Fake,3";
-    /// There never is a device of this name.
+    /// Not there at first.
     pub const MISSING: &str = "plughw:Fake,7";
 
     /// The name of the device in use.
@@ -254,8 +258,9 @@ impl Sound for FakeSound {
             if state.counting && state.hold_after == Some(0) {
                 state.holding = true;
             } else {
-                let here = [FakeSound::USUAL, FakeSound::OTHER];
-                let device = if !here.contains(&&*state.name) || state.unplugged == state.name {
+                let all = [FakeSound::USUAL, FakeSound::OTHER, FakeSound::MISSING];
+                let is_here = all.contains(&&*state.name) && !state.unplugged.contains(&state.name);
+                let device = if !is_here {
                     Device::Absent
                 } else {
                     state.device
