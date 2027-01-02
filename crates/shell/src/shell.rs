@@ -1,5 +1,6 @@
 //! What the shell does with each thing that happens.
 
+use std::cell::Ref;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,6 +14,7 @@ use crate::messages::{
     Messages, NOT_SAVED, OTHER_DEVICE, RESTARTED, SCREEN_NOT_OFF, SCREEN_NOT_ON, SHUT_DOWN_FAILED,
 };
 use crate::picture::Picture;
+use crate::preferences::Preferences;
 use crate::saved::{Saved, Start};
 use crate::session::{Effect, Session};
 use crate::settings::{Keeper, Settings};
@@ -157,6 +159,10 @@ impl<M: Machine> Shell<M> {
 
     pub fn speaker(&self) -> &Speaker {
         &self.speaker
+    }
+
+    pub fn preferences(&self) -> Ref<'_, Preferences> {
+        self.session.preferences()
     }
 
     /// Whether the last words were heard to the end.

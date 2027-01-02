@@ -252,6 +252,10 @@ impl FakeSound {
 impl Sound for FakeSound {
     fn write(&mut self, samples: &[i16]) -> Result<(), NoSound> {
         let words = samples.iter().any(|sample| *sample != 0);
+        if !words {
+            // A real one takes its time. This is enough to spare the processor.
+            thread::sleep(Duration::from_micros(50));
+        }
         loop {
             let mut state = self.lock();
             state.counting |= words && state.hold_after.is_some();

@@ -37,6 +37,8 @@ const HOME: u16 = 102;
 const END: u16 = 107;
 const UP: u16 = 103;
 const DOWN: u16 = 108;
+const R: u16 = 19;
+const S: u16 = 31;
 const INSERT: u16 = 110;
 
 #[derive(Default)]
@@ -1542,4 +1544,432 @@ fn a_planned_end_is_not_a_failure() {
     assert!(!after_shell(&folder, "TERM", "exit 0"));
     let rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
+}
+
+/// Does things in an order that nobody thought of, and keeps account of what
+/// the person has to hear in the end.
+struct Chance<'a> {
+    rig: Rig<'a>,
+    random: u64,
+    /// What happened, to be shown if it goes wrong.
+    done: Vec<String>,
+    /// What the shell has yet to hear of.
+    coming: Vec<Event>,
+    plugged: Vec<&'static str>,
+    /// What the screen was asked for so far.
+    screen_asked: usize,
+    away: bool,
+    /// How much was heard before the last thing happened.
+    before: usize,
+    /// Messages that are true, and how much had been heard when they became so.
+    owed: Vec<(String, usize)>,
+    /// The device that is kept and the other one that plays.
+    other_device: Option<(String, String)>,
+}
+
+const DEVICES: [&str; 3] = [USUAL, OTHER, FakeSound::MISSING];
+const OTHER_DEVICE: &str = "Your sound device does not play. This is another one.";
+const COME_BACK: &str = "Press Control Alt F1 to come back.";
+const SCREEN_NOT_ON: &str = "The screen could not be turned on.";
+const SCREEN_NOT_OFF: &str = "The screen could not be turned off.";
+
+impl Chance<'_> {
+    fn below(&mut self, count: usize) -> usize {
+        // Any numbers do, as long as they are the same each time.
+        self.random = self
+            .random
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.random >> 33) as usize % count
+    }
+
+    fn one_of<T: Copy>(&mut self, all: &[T]) -> T {
+        all[self.below(all.len())]
+    }
+
+    fn heard(&self) -> String {
+        self.rig.sound.heard()
+    }
+
+    fn owe(&mut self, message: &str) {
+        self.owed.push((message.into(), self.before));
+    }
+
+    fn forgive(&mut self, message: &str) {
+        self.owed.retain(|(other, _)| other != message);
+    }
+
+    fn give(&mut self, event: Event) -> ControlFlow<()> {
+        self.done.push(format!("{event:?}"));
+        self.before = self.heard().len();
+        match &event {
+            Event::SettingsSaved { worked } => {
+                self.forgive(NOT_SAVED);
+                if !worked {
+                    self.owe(NOT_SAVED);
+                }
+            }
+            Event::ScreenTurned { on, worked } => {
+                let message = if *on { SCREEN_NOT_ON } else { SCREEN_NOT_OFF };
+                self.forgive(message);
+                if !worked {
+                    self.owe(message);
+                }
+            }
+            Event::Left if !self.away => {
+                self.away = true;
+                self.owe(COME_BACK);
+            }
+            Event::Returned => {
+                self.away = false;
+                self.forgive(COME_BACK);
+            }
+            _ => {}
+        }
+        let result = self.rig.shell.take(event);
+        self.look();
+        result
+    }
+
+    /// Lets so many seconds go by, for the shell.
+    fn wait(&mut self, seconds: u64) {
+        self.before = self.heard().len();
+        self.rig.after(seconds);
+        self.look();
+    }
+
+    /// What has to be so after each event, and what came of it.
+    fn look(&mut self) {
+        let (devices, other) = {
+            let preferences = self.rig.shell.preferences();
+            let other = preferences.is_other_device().then(|| {
+                let kept = preferences.kept().sound_device.clone();
+                (kept.unwrap_or_default(), preferences.playing().to_string())
+            });
+            let is_open = preferences.is_trying_device()
+                && self.other_device.as_ref().is_some_and(|(_, device)| {
+                    preferences.heard().is_none_or(|heard| heard == device)
+                });
+            let other = if is_open {
+                self.other_device.clone()
+            } else {
+                other
+            };
+            (preferences.devices(), other)
+        };
+        assert_eq!(self.rig.shell.speaker().devices(), devices);
+        assert_ne!(self.rig.shell.speaker().health(), Health::Broken);
+        if other != self.other_device {
+            self.forgive(OTHER_DEVICE);
+            if other.is_some() {
+                self.owe(OTHER_DEVICE);
+            }
+            self.other_device = other;
+        }
+        let turned = self.rig.consoles.lock().unwrap().turned.clone();
+        for on in &turned[self.screen_asked..] {
+            self.forgive(SCREEN_NOT_ON);
+            self.forgive(SCREEN_NOT_OFF);
+            let worked = self.below(2) == 0;
+            self.coming.push(Event::ScreenTurned { on: *on, worked });
+            if *on && !worked {
+                let worked = self.below(4) > 0;
+                self.coming.push(Event::ScreenTurned { on: false, worked });
+            }
+        }
+        self.screen_asked = turned.len();
+    }
+
+    fn press(&mut self, codes: &[u16]) -> ControlFlow<()> {
+        for code in codes {
+            self.give(Event::Key {
+                code: *code,
+                down: true,
+            })?;
+        }
+        // At another console the shell does not see that they are let go.
+        for code in codes {
+            if !self.away {
+                self.give(Event::Key {
+                    code: *code,
+                    down: false,
+                })?;
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn plug_in_only(&mut self, devices: &[&'static str]) {
+        self.done.push(format!("plugged in: {devices:?}"));
+        for device in DEVICES {
+            self.rig.sound.plug_in(device);
+            if !devices.contains(&device) {
+                self.rig.sound.unplug(device);
+            }
+        }
+        self.plugged = devices.to_vec();
+    }
+
+    fn can_save(&mut self, yes: bool) {
+        self.done.push(format!("can save: {yes}"));
+        let in_the_way = self.rig.folder.join("settings.new");
+        let _ = std::fs::remove_file(&in_the_way);
+        let _ = if yes {
+            std::fs::remove_dir(&in_the_way)
+        } else {
+            std::fs::create_dir(&in_the_way)
+        };
+    }
+
+    /// One thing happens.
+    fn go_on(&mut self) -> ControlFlow<()> {
+        const KEYS: [&[u16]; 26] = [
+            &[DOWN],
+            &[DOWN],
+            &[UP],
+            &[LEFT],
+            &[LEFT],
+            &[RIGHT],
+            &[RIGHT],
+            &[HOME],
+            &[END],
+            &[ENTER],
+            &[ENTER],
+            &[ENTER],
+            &[ESCAPE],
+            &[S],
+            &[S],
+            &[F1],
+            &[CONTROL],
+            &[SHIFT],
+            &[INSERT, ONE],
+            &[INSERT, X],
+            &[INSERT, CONTROL, UP],
+            &[INSERT, CONTROL, R],
+            &[INSERT, CONTROL, ESCAPE],
+            &[INSERT, CONTROL, ESCAPE],
+            &[CONTROL, ALT, F2],
+            &[CONTROL, ALT, F2],
+        ];
+        match self.below(20) {
+            0..=8 if !self.away => {
+                let keys = self.one_of(&KEYS);
+                self.press(keys)?;
+            }
+            9 if !self.away => {
+                // Straight to the list of sound devices.
+                for code in [ESCAPE, ESCAPE, S, ENTER, S, S, S, ENTER] {
+                    self.press(&[code])?;
+                    self.hear_of(8)?;
+                }
+            }
+            10..=11 => {
+                let count = self.below(DEVICES.len() + 1);
+                let first = self.below(DEVICES.len());
+                let some: Vec<_> = DEVICES.iter().cycle().skip(first).take(count).copied().collect();
+                self.plug_in_only(&some);
+            }
+            12 => {
+                let yes = self.below(2) == 0;
+                self.can_save(yes);
+            }
+            13 => self.give(Event::Left)?,
+            14 => self.give(Event::Returned)?,
+            15 => {
+                let seconds = self.one_of(&[0, 2, 11]);
+                self.done.push(format!("{seconds} seconds"));
+                self.wait(seconds);
+            }
+            16 => {
+                let mut devices = devices();
+                devices.remove(self.below(3));
+                self.give(Event::DevicesFound(devices))?;
+            }
+            _ => {
+                let time = self.one_of(&[1, 5, 30, 400]);
+                self.done.push(format!("{time} milliseconds"));
+                std::thread::sleep(Duration::from_millis(time));
+            }
+        }
+        let count = self.below(4);
+        self.hear_of(count)
+    }
+
+    /// Lets the shell hear of so many things that happened.
+    fn hear_of(&mut self, count: usize) -> ControlFlow<()> {
+        self.coming.extend(self.rig.returns.try_iter());
+        for _ in 0..count.min(self.coming.len()) {
+            let event = self.coming.remove(0);
+            self.give(event)?;
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Waits until this device plays and the last words were heard to the end.
+    fn until_heard_on(&mut self, device: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(self.hear_of(usize::MAX).is_continue());
+            self.wait(0);
+            let shell = &self.rig.shell;
+            let plays = self.rig.sound.name() == device
+                && !shell.speaker().is_changing()
+                && shell.speaker().health() == Health::Working;
+            if plays && shell.was_heard() && self.coming.is_empty() {
+                return;
+            }
+            assert!(Instant::now() < deadline, "silence on {device}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Now things are quiet. Speech has to come, and all that is still true.
+    fn settles(&mut self) {
+        self.done.push("settles".into());
+        if self.below(3) > 0 {
+            assert!(self.give(Event::Returned).is_continue());
+        }
+        let known: Vec<_> = {
+            let preferences = self.rig.shell.preferences();
+            let kept = preferences.kept().sound_device.as_deref();
+            let known = [
+                USUAL,
+                kept.unwrap_or(USUAL),
+                preferences.device(),
+                preferences.heard().unwrap_or(USUAL),
+            ];
+            let is_known = |device: &&str| known.contains(device);
+            DEVICES.iter().copied().filter(is_known).collect()
+        };
+        // One that the person could hear is enough.
+        let device = self.one_of(&known);
+        let was_plugged = self.plugged.iter().any(|name| *name == self.rig.sound.name());
+        let is_lost = was_plugged
+            && self.rig.sound.name() != device
+            && self.rig.shell.speaker().health() == Health::Working
+            && !self.rig.shell.speaker().is_changing()
+            && self.coming.is_empty();
+        let before = self.heard().len();
+        self.plug_in_only(&[device]);
+        if is_lost && !self.away {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while self.heard().len() < before + 10 {
+                assert!(Instant::now() < deadline, "no words on {device}");
+                self.until_heard_on(device);
+            }
+        }
+        if !self.away {
+            assert!(self.press(&[DOWN]).is_continue());
+            let trace = std::fs::read_to_string(self.rig.folder.join("trace")).unwrap();
+            let last = trace.lines().rfind(|line| line.contains("\"key\":"));
+            assert!(last.unwrap().contains("\"down\""), "{last:?}");
+        }
+        self.until_heard_on(device);
+        if self.away {
+            self.was_told(|message| message == COME_BACK);
+            // The others wait until the person is back.
+            assert!(self.give(Event::Returned).is_continue());
+            self.until_heard_on(device);
+        }
+        self.was_told(|_| true);
+    }
+
+    fn was_told(&self, which: impl Fn(&str) -> bool) {
+        let heard = self.heard();
+        for (message, since) in self.owed.iter().filter(|(message, _)| which(message)) {
+            assert!(heard[*since..].contains(message), "not heard: {message}");
+        }
+    }
+
+    /// The shell has ended because the person wants to shut down.
+    fn is_over(&self) {
+        let speaker = self.rig.shell.speaker();
+        let can_speak = self.plugged.contains(&speaker.device())
+            && !speaker.is_changing()
+            && speaker.health() == Health::Working
+            && self.coming.is_empty()
+            && self.rig.sound.name() == speaker.device();
+        let file = Settings::load(Some(self.rig.folder));
+        if can_speak && file != *self.rig.shell.preferences().kept() {
+            assert!(self.heard().contains(NOT_SAVED), "not heard: {NOT_SAVED}");
+        }
+    }
+}
+
+impl Drop for Chance<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let trace = std::fs::read_to_string(self.rig.folder.join("trace")).unwrap();
+            eprintln!(
+                "{:#?}\n{trace}\nheard: {}\nowed: {:?}\n{:?}",
+                self.done,
+                self.heard(),
+                self.owed,
+                self.rig.shell.speaker().health()
+            );
+        }
+    }
+}
+
+fn leave_it_to_chance(seed: u64) {
+    let folder = TempFolder::new();
+    let mut random = seed * 7919;
+    let mut next = |count| {
+        random = random / 3 + seed * 31;
+        random % count
+    };
+    let settings = [
+        "",
+        "sound_device=plughw:Fake,3\nheard_device=plughw:Fake,3\n",
+        "sound_device=plughw:Fake,7\nheard_device=plughw:Fake,3\n",
+    ];
+    std::fs::write(folder.join("settings"), settings[next(3) as usize]).unwrap();
+    let restarted = next(2) == 0;
+    if restarted {
+        std::fs::write(folder.join("position"), "").unwrap();
+    }
+    if next(4) == 0 {
+        std::fs::write(folder.join("device"), OTHER).unwrap();
+    }
+    let in_front = next(4) > 0;
+    let mut chance = Chance {
+        rig: Rig::start(&folder, Device::Playing, in_front),
+        random: seed,
+        done: vec![format!("seed {seed}, in front: {in_front}")],
+        coming: Vec::new(),
+        plugged: vec![USUAL, OTHER],
+        screen_asked: 0,
+        away: !in_front,
+        before: 0,
+        owed: Vec::new(),
+        other_device: None,
+    };
+    if !in_front {
+        chance.owed.push((COME_BACK.into(), 0));
+    }
+    if restarted {
+        chance.owed.push(("Headland restarted.".into(), 0));
+    }
+    chance.look();
+    for _ in 0..30 {
+        if chance.go_on().is_break() {
+            return chance.is_over();
+        }
+    }
+    chance.settles();
+}
+
+#[test]
+fn speech_and_messages_come_through_whatever_happens() {
+    // For a long search: HEADLAND_ROUNDS=500 cargo test whatever_happens
+    let rounds = std::env::var("HEADLAND_ROUNDS").map_or(2, |rounds| rounds.parse().unwrap());
+    std::thread::scope(|scope| {
+        for thread in 0..32 {
+            scope.spawn(move || {
+                for round in 0..rounds {
+                    leave_it_to_chance(round * 32 + thread + 1);
+                }
+            });
+        }
+    });
 }
