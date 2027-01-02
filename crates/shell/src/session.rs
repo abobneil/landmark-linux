@@ -27,6 +27,10 @@ pub struct Session {
     last_words: String,
     /// The text console the shell itself is on.
     own_console: u8,
+    screen_on: bool,
+    /// What the person last asked for. It takes a moment until it is so.
+    screen_wanted: bool,
+    captions: bool,
 }
 
 struct Open {
@@ -62,6 +66,8 @@ pub enum Effect {
     Console(u8),
     /// Hold the words that are being said, or go on with them.
     Pause,
+    /// Turn the screen on or off. `screen_turned` has the words once it is done.
+    Screen(bool),
 }
 
 impl Session {
@@ -78,7 +84,27 @@ impl Session {
             last_action: None,
             last_words: String::new(),
             own_console,
+            screen_on: true,
+            screen_wanted: true,
+            captions: false,
         }
+    }
+
+    pub fn screen_starts(&mut self, on: bool) {
+        (self.screen_on, self.screen_wanted) = (on, on);
+    }
+
+    pub fn is_screen_on(&self) -> bool {
+        self.screen_on
+    }
+
+    /// Whether the words being spoken are shown to a sighted person.
+    pub fn captions(&self) -> bool {
+        self.captions
+    }
+
+    pub fn set_captions(&mut self, on: bool) {
+        self.captions = on;
     }
 
     pub fn preferences(&self) -> Ref<'_, Preferences> {
@@ -179,6 +205,21 @@ impl Session {
         ))
     }
 
+    /// The screen was to be turned on or off, and that did or did not work.
+    pub fn screen_turned(&mut self, on: bool, worked: bool) -> String {
+        let which = if on { "on" } else { "off" };
+        if worked {
+            self.screen_on = on;
+        } else {
+            (self.screen_on, self.screen_wanted) = (!on, !on);
+        }
+        self.remember(if worked {
+            format!("Screen {which}")
+        } else {
+            format!("The screen could not be turned {which}.")
+        })
+    }
+
     pub fn press(&mut self, press: &Press) -> Reaction {
         if self.learning {
             let words = self.learn(press);
@@ -238,6 +279,9 @@ impl Session {
         );
         if self.learning {
             words = spoken::sentences(&[&words, "Keyboard help is on"]);
+        }
+        if !self.screen_on {
+            words = spoken::sentences(&[&words, "Screen off"]);
         }
         self.remember(words)
     }
@@ -301,6 +345,17 @@ impl Session {
             Action::Faster => self.change_preferences().change_rate(true),
             Action::Slower => self.change_preferences().change_rate(false),
             Action::RestoreSpeech => self.change_preferences().restore_speech(),
+            Action::Screen => {
+                self.screen_wanted = !self.screen_wanted;
+                return Reaction {
+                    say: None,
+                    effect: Some(Effect::Screen(self.screen_wanted)),
+                };
+            }
+            Action::Captions => {
+                self.captions = !self.captions;
+                format!("Captions {}", if self.captions { "on" } else { "off" })
+            }
             Action::Console(number) => return self.go_to_console(number),
             Action::Pause => {
                 return Reaction {

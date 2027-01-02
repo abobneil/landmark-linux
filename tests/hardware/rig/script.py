@@ -12,7 +12,7 @@ class ScriptError(Exception):
 @dataclass
 class Step:
     line: int
-    kind: str            # restart shell, restart computer, press, type, expect, rest, sound, silence, rate, pitch, key to sound
+    kind: str            # restart shell, restart computer, press, type, expect, rest, sound, silence, rate, pitch, key to sound, screen
     text: str = ""
     limit: float | None = None
     interrupted: bool = False
@@ -21,6 +21,7 @@ class Step:
     unspoken: bool = False
     unheard: bool = False    # it goes to a sound device that the rig does not hear
     key_limit: bool = False  # the limit is the one for key to sound
+    elsewhere: bool = False  # the key goes to another text console, not to the shell
 
 
 @dataclass
@@ -45,6 +46,7 @@ def seconds(number, unit):
 PATTERNS = [
     (r"restart Headland", lambda m: ("restart shell", {})),
     (r"restart the computer", lambda m: ("restart computer", {})),
+    (r"press (.+) at the text console", lambda m: ("press", {"text": m[1], "elsewhere": True})),
     (r"press (.+)", lambda m: ("press", {"text": m[1]})),
     (rf"type {QUOTED}", lambda m: ("type", {"text": m[1]})),
     (r"expect key to sound within the limit", lambda m: ("key to sound", {})),
@@ -52,7 +54,9 @@ PATTERNS = [
      lambda m: ("sound", {"limit": seconds(m[1], m[2]), "interrupted": True})),
     (rf"expect unspoken {QUOTED}", lambda m: ("expect", {"text": m[1], "unspoken": True})),
     (rf"expect {QUOTED} within the key to sound limit", lambda m: ("expect", {"text": m[1], "key_limit": True})),
+    (r"expect a sound within the key to sound limit", lambda m: ("sound", {"key_limit": True})),
     (rf"expect a sound{WITHIN}", lambda m: ("sound", {"limit": seconds(m[1], m[2])})),
+    (r"expect (the screen on|the screen off|a caption|no caption)", lambda m: ("screen", {"text": m[1]})),
     (rf"expect silence for {TIME}", lambda m: ("silence", {"limit": seconds(m[1], m[2])})),
     (rf"expect interrupted {QUOTED}{WITHIN}",
      lambda m: ("expect", {"text": m[1], "limit": seconds(m[2], m[3]), "interrupted": True})),
@@ -87,14 +91,16 @@ def misplaced(step, steps):
         return "'expect the rest' comes after the key press that lets paused words go on"
     if before.unspoken and not (step.kind == "sound" and step.interrupted):
         return "after 'expect unspoken' comes 'expect interrupted sound'"
-    if before.kind == "silence" and not acting and step.kind != "key to sound":
+    if before.kind == "screen" and not acting and step.kind != "screen":
+        return "after the last words comes what the screen shows, and then the next key press"
+    if before.kind == "silence" and not acting and step.kind not in ("key to sound", "screen"):
         return "after 'expect silence' comes the next key press"
     if step.unspoken and not before.kind.startswith("restart"):
         return "'expect unspoken' comes right after the restart"
-    if step.kind == "sound" and not (before.kind.startswith("restart") or before.unspoken):
-        return "only the startup sound can be expected, right after the restart"
+    if step.kind == "sound" and not (before.kind.startswith("restart") or before.kind == "press" or before.unspoken):
+        return "a sound can be expected only right after the restart or a key press"
     if step.key_limit and before.kind != "press":
-        return "the key to sound limit is for the first words after a key press"
+        return "the key to sound limit is for the first sound after a key press"
     return ""
 
 

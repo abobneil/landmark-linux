@@ -48,9 +48,9 @@ TTYVHangup=yes
 Nice=-10
 OOMScoreAdjust=-900
 
-# The shell needs a console, a sound card and nothing else.
+# The shell needs a console, a sound card, a screen and nothing else.
 User=headland
-SupplementaryGroups=audio
+SupplementaryGroups=audio video
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 ProtectSystem=strict

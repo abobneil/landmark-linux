@@ -37,6 +37,8 @@ pub enum Action {
     Faster,
     Slower,
     RestoreSpeech,
+    Screen,
+    Captions,
     Console(u8),
 }
 
@@ -112,9 +114,10 @@ pub enum Hold {
     Nothing,
     Command,
     CommandControl,
+    CommandAlt,
 }
 
-use Hold::{Command as Cmd, CommandControl as CmdCtrl, Nothing as Plain};
+use Hold::{Command as Cmd, CommandAlt as CmdAlt, CommandControl as CmdCtrl, Nothing as Plain};
 use Keys::One;
 
 /// A row of the table: the action, its keys, its name, its hint, other words to
@@ -197,6 +200,10 @@ pub static COMMANDS: &[Command] = &[
         "Slower", "", "speed rate slow speech voice", EVERYWHERE),
     row(Action::RestoreSpeech, &[One(CmdCtrl, Key::Character('r'))],
         "Undo speech changes", "", "restore revert reset voice volume rate sound", EVERYWHERE),
+    row(Action::Screen, &[One(CmdCtrl, Key::Escape)],
+        "Screen off or on", "", "curtain display dark black private light battery", EVERYWHERE),
+    row(Action::Captions, &[One(CmdAlt, Key::Character('v'))],
+        "Captions on or off", "", "subtitles text show words viewer", EVERYWHERE),
     row(Action::Console(2), &[Keys::Console],
         "Text console", "", "terminal command line login linux", EVERYWHERE),
 ];
@@ -242,6 +249,7 @@ impl Keys {
                     Plain => "",
                     Cmd => "Command ",
                     CmdCtrl => "Command Control ",
+                    CmdAlt => "Command Alt ",
                 };
                 format!("{held}{}", key.spoken())
             }
@@ -255,7 +263,7 @@ impl Keys {
 impl Hold {
     /// Whether the command key, Control and Alt are down.
     fn held(self) -> (bool, bool, bool) {
-        (self != Plain, self == CmdCtrl, false)
+        (self != Plain, self == CmdCtrl, self == CmdAlt)
     }
 }
 

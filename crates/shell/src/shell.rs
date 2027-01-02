@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use headland_speech::{Devices, Health, Progress, Returned, Speaker};
 
+use crate::captions::Caption;
 use crate::keys::Keyboard;
 use crate::picture::Picture;
 use crate::saved::{Saved, Start};
@@ -21,7 +22,15 @@ const OTHER_DEVICE: &str = "Your sound device does not play. This is another one
 
 /// The parts of the computer the shell acts on, apart from sound.
 pub trait Machine {
-    fn show(&mut self, picture: Picture);
+    /// Without a caption only the picture is shown.
+    fn show(&mut self, picture: Picture, caption: Option<Caption>);
+
+    /// Returns at once. The answer comes as `Event::ScreenTurned`.
+    fn turn_screen(&mut self, on: bool);
+
+    /// Whether the shell's console is in front of the others from now on. What
+    /// they show can be seen even if the shell's screen is off.
+    fn in_front(&mut self, yes: bool);
 
     /// Brings another text console to the front. Returns once it is there.
     fn show_console(&mut self, number: u8) -> Result<(), String>;
@@ -41,6 +50,11 @@ pub enum Event {
     SoundReturned(Returned),
     /// The settings are not on the disk.
     NotSaved,
+    /// What came of turning the screen on or off.
+    ScreenTurned {
+        on: bool,
+        worked: bool,
+    },
 }
 
 pub struct Shell<M> {
@@ -205,8 +219,14 @@ impl<M: Machine> Shell<M> {
             Event::Returned if !self.away => {}
             Event::Returned => {
                 self.away = false;
+                self.machine.in_front(true);
                 self.speaker.stop();
                 self.greet();
+            }
+            Event::ScreenTurned { on, worked } => {
+                let words = self.session.screen_turned(on, worked);
+                self.saved.keep_screen(self.session.is_screen_on());
+                self.say(&words);
             }
             Event::NotSaved => {
                 if !self.away {
@@ -273,6 +293,10 @@ impl<M: Machine> Shell<M> {
         }
         match reaction.effect {
             None | Some(Effect::Pause) => self.keep_position(),
+            Some(Effect::Screen(on)) => {
+                self.speaker.sound_working();
+                self.machine.turn_screen(on);
+            }
             Some(Effect::Console(number)) => {
                 let words = match self.machine.show_console(number) {
                     Ok(()) => {
@@ -318,6 +342,7 @@ impl<M: Machine> Shell<M> {
 
     fn leave(&mut self) {
         self.away = true;
+        self.machine.in_front(false);
         // The keys are let go at the other console.
         self.keyboard.release_all();
         self.session.forget_change();
@@ -360,7 +385,9 @@ impl<M: Machine> Shell<M> {
         }
         let cursor = self.session.cursor();
         let hints = self.session.hints();
+        let caption = self.session.captions();
+        let caption = caption.then(|| Caption::new(words, self.progress.clone()));
         self.machine
-            .show(Picture::new(&place, cursor, &hints, &words));
+            .show(Picture::new(&place, cursor, &hints), caption);
     }
 }

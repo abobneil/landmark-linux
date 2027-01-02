@@ -12,8 +12,8 @@ if [ "$EXIT_STATUS" = 10 ]; then
         start "${HEADLAND_SHUT_DOWN:-poweroff}.target"
 fi
 
-# After a failure the position stays, so that the shell can go back to it.
+# After a failure the position and the state of the screen stay, so that the
+# shell can go back to them.
 if [ "$SERVICE_RESULT" = success ]; then
-    rm -f "$RUNTIME_DIRECTORY/position" "$RUNTIME_DIRECTORY/device" \
-        "$RUNTIME_DIRECTORY/voice"
+    cd "$RUNTIME_DIRECTORY" && rm -f position screen device voice
 fi

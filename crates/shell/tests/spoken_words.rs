@@ -511,19 +511,21 @@ fn help_from_the_launcher() {
         .press("down", "Keys everywhere, 2 of 5")
         .press(
             "enter",
-            "Keys everywhere. Command key, Insert, or Caps Lock, 1 of 12.",
+            "Keys everywhere. Command key, Insert, or Caps Lock, 1 of 14.",
         )
-        .press("down", "Stop speaking, Control, 2 of 12")
-        .press("down", "Pause, and go on, Shift, 3 of 12")
-        .press("down", "Where am I, Command Tab, 4 of 12")
-        .press("down", "What can I do here, Command H, or F1, 5 of 12")
-        .press("down", "Open Help, Command H twice, or F1 twice, 6 of 12")
-        .press("down", "Learn the keyboard, Command 1, 7 of 12")
-        .press("down", "Repeat last words, Command X, 8 of 12")
-        .press("down", "Faster, Command Control Up, 9 of 12")
-        .press("down", "Slower, Command Control Down, 10 of 12")
-        .press("down", "Undo speech changes, Command Control R, 11 of 12")
-        .press("down", "Text console, Control Alt F1 to F6, 12 of 12")
+        .press("down", "Stop speaking, Control, 2 of 14")
+        .press("down", "Pause, and go on, Shift, 3 of 14")
+        .press("down", "Where am I, Command Tab, 4 of 14")
+        .press("down", "What can I do here, Command H, or F1, 5 of 14")
+        .press("down", "Open Help, Command H twice, or F1 twice, 6 of 14")
+        .press("down", "Learn the keyboard, Command 1, 7 of 14")
+        .press("down", "Repeat last words, Command X, 8 of 14")
+        .press("down", "Faster, Command Control Up, 9 of 14")
+        .press("down", "Slower, Command Control Down, 10 of 14")
+        .press("down", "Undo speech changes, Command Control R, 11 of 14")
+        .press("down", "Screen off or on, Command Control Escape, 12 of 14")
+        .press("down", "Captions on or off, Command Alt V, 13 of 14")
+        .press("down", "Text console, Control Alt F1 to F6, 14 of 14")
         .press("escape", "Help. Keys everywhere, 2 of 5.")
         .press("down", "Keys here, 3 of 5")
         .press("enter", "Keys here. Open Help, Enter, 1 of 6.")
@@ -540,7 +542,7 @@ impl Person {
         person.react("insert+h");
         person.press(
             "enter",
-            "Find a command. Type to search. Command key, Insert, or Caps Lock, 1 of 18.",
+            "Find a command. Type to search. Command key, Insert, or Caps Lock, 1 of 20.",
         );
         person
     }
@@ -561,10 +563,10 @@ impl Person {
 fn finds_a_command_by_its_name_by_other_words_and_by_its_keys() {
     let mut person = Person::finding();
     person
-        .press("t", "T. Text console, Control Alt F1 to F6, 1 of 6.")
+        .press("t", "T. Text console, Control Alt F1 to F6, 1 of 7.")
         .press(
             "backspace",
-            "T deleted. Command key, Insert, or Caps Lock, 1 of 18.",
+            "T deleted. Command key, Insert, or Caps Lock, 1 of 20.",
         )
         .press("backspace", "Nothing to delete")
         .press("q", "Q. Stop speaking, Control, 1 of 2.")
@@ -582,6 +584,10 @@ fn finds_a_command_by_its_name_by_other_words_and_by_its_keys() {
         );
     for (typed, found) in [
         ("undo", "Undo speech changes, Command Control R, 1 of 1"),
+        (
+            "curtain",
+            "Screen off or on, Command Control Escape, 1 of 1",
+        ),
         ("volume", "Undo speech changes, Command Control R, 1 of 1"),
         ("caps x", "Repeat last words, Command X, 1 of 1"),
         ("again", "Repeat last words, Command X, 1 of 1"),
@@ -866,14 +872,14 @@ fn a_failure_brings_the_person_back_to_the_same_place() {
         .press("down", "Keys everywhere, 2 of 5")
         .press(
             "enter",
-            "Keys everywhere. Command key, Insert, or Caps Lock, 1 of 12.",
+            "Keys everywhere. Command key, Insert, or Caps Lock, 1 of 14.",
         )
-        .press("down", "Stop speaking, Control, 2 of 12");
+        .press("down", "Stop speaking, Control, 2 of 14");
     let mut back = session(Settings::default());
     back.restore(&person.session.save());
     assert_eq!(
         back.arrive(),
-        "Keys everywhere. Stop speaking, Control, 2 of 12."
+        "Keys everywhere. Stop speaking, Control, 2 of 14."
     );
     assert_eq!(back.save(), person.session.save());
     person
@@ -903,4 +909,54 @@ fn a_failure_brings_the_person_back_to_the_same_place() {
     ] {
         assert_eq!(after_failure(damaged), expected, "{damaged}");
     }
+}
+
+#[test]
+fn screen_off_and_on() {
+    let mut person = Person::at_the_launcher();
+    let turn = |person: &mut Person, on| {
+        let reaction = person.react("insert+control+escape");
+        // Nothing is said until it is true.
+        assert_eq!(
+            (reaction.say, reaction.effect),
+            (None, Some(Effect::Screen(on)))
+        );
+    };
+    turn(&mut person, false);
+    person.press("insert+tab", "Launcher, list. Notes, 1 of 4.");
+    assert_eq!(person.session.screen_turned(false, true), "Screen off");
+    person.press("insert+x", "Screen off");
+    person.press("insert+tab", "Launcher, list. Notes, 1 of 4. Screen off.");
+
+    turn(&mut person, true);
+    assert_eq!(
+        person.session.screen_turned(true, false),
+        "The screen could not be turned on."
+    );
+    person.press("insert+tab", "Launcher, list. Notes, 1 of 4. Screen off.");
+    turn(&mut person, true);
+    assert_eq!(person.session.screen_turned(true, true), "Screen on");
+
+    // Twice before the first is done means back to how it was.
+    turn(&mut person, false);
+    turn(&mut person, true);
+    assert_eq!(person.session.screen_turned(false, true), "Screen off");
+    assert_eq!(person.session.screen_turned(true, true), "Screen on");
+
+    turn(&mut person, false);
+    assert_eq!(
+        person.session.screen_turned(false, false),
+        "The screen could not be turned off."
+    );
+    person.press("insert+tab", "Launcher, list. Notes, 1 of 4.");
+}
+
+#[test]
+fn captions() {
+    let mut person = Person::at_the_launcher();
+    assert!(!person.session.captions());
+    person.press("insert+alt+v", "Captions on");
+    assert!(person.session.captions());
+    person.press("capslock+alt+v", "Captions off");
+    assert!(!person.session.captions());
 }

@@ -5,10 +5,13 @@
 //! - `HEADLAND_AUDIO_DEVICE`: the ALSA device, unless the person chose one.
 //!   "default" if not set.
 //! - `HEADLAND_SPEECH_TRACE`: a file to record every utterance and key in.
+//! - `HEADLAND_CAPTIONS`: "always" starts with captions on, for development.
 //! - `RUNTIME_DIRECTORY`: from systemd. Remembers the place after a failure.
 //! - `STATE_DIRECTORY`: from systemd. Has the file with the person's settings.
 
 mod console;
+mod display;
+mod screen;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -17,9 +20,10 @@ use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use headland_shell::captions::Caption;
 use headland_shell::picture::Picture;
 use headland_shell::preferences::Preferences;
-use headland_shell::saved::Saved;
+use headland_shell::saved::{Failure, Saved};
 use headland_shell::session::Session;
 use headland_shell::settings::{Keeper, Settings};
 use headland_shell::shell::{Event, Machine, Shell};
@@ -55,25 +59,32 @@ fn main() {
     let mut saved = Saved::new(folder("RUNTIME_DIRECTORY").as_deref());
     let state = folder("STATE_DIRECTORY");
     let settings = Settings::load(state.as_deref());
+    let screen_at_startup = settings.screen_at_startup;
     let mut preferences = Preferences::new(settings, &device, SoundDevice::all);
     if preferences.is_device_chosen() && saved.did_hang(preferences.device()) {
         preferences.drop_device();
     }
     let volume = preferences.now().volume;
-    let is_first_failure = saved.voice_failure();
+    let sound_of = move |failure| match failure {
+        Failure::First => tones::speech_failed(volume),
+        Failure::Again => tones::speech_still_fails(volume),
+    };
+    // A voice that ends the shell must not do so before the person knows.
+    let told_first = saved.begin_voice().map(sound_of);
+    let wait = told_first
+        .as_ref()
+        .map(|sound| tones::length(sound) + Duration::from_millis(200));
+    let failure = saved.voice_failure();
     let sound_events = events.clone();
     let speaker = Speaker::start(
-        vec![Box::new(|| Ok(Box::new(Espeak::load(VOICE)?)))],
+        vec![Box::new(move || {
+            thread::sleep(wait.unwrap_or_default());
+            Ok(Box::new(Espeak::load(VOICE)?))
+        })],
         AlsaSound::new,
         preferences.devices(),
-        move || tones::start(volume),
-        move || {
-            if is_first_failure() {
-                tones::speech_failed(volume)
-            } else {
-                tones::speech_still_fails(volume)
-            }
-        },
+        move || told_first.unwrap_or_else(|| tones::start(volume)),
+        move || sound_of(failure()),
         open_trace(),
         move |returned| {
             let _ = sound_events.send(Event::SoundReturned(returned));
@@ -87,10 +98,14 @@ fn main() {
         shell.speaker().wait(Duration::from_secs(15));
         exit(i32::from(!shell.was_heard()));
     }
-    let console = Console::take_over().expect("no text console on standard input");
+    let screen_on = saved.screen(screen_at_startup);
+    let console = Console::take_over(screen_on, events.clone());
+    let console = console.expect("no text console on standard input");
     let number = console.number();
     let in_front = console.is_in_front();
-    let session = Session::new(preferences, number);
+    let mut session = Session::new(preferences, number);
+    session.screen_starts(screen_on);
+    session.set_captions(env::var_os("HEADLAND_CAPTIONS").is_some_and(|when| when == "always"));
     let save_events = events.clone();
     let keeper = Keeper::new(state.as_deref(), move || {
         let _ = save_events.send(Event::NotSaved);
@@ -131,7 +146,11 @@ fn main() {
 struct NoConsole;
 
 impl Machine for NoConsole {
-    fn show(&mut self, _: Picture) {}
+    fn show(&mut self, _: Picture, _: Option<Caption>) {}
+
+    fn turn_screen(&mut self, _: bool) {}
+
+    fn in_front(&mut self, _: bool) {}
 
     fn show_console(&mut self, _: u8) -> Result<(), String> {
         Err("there is none".into())

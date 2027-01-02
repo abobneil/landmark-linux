@@ -1,6 +1,7 @@
 //! Short sounds, made from numbers so that there are no files to lose.
 
 use std::f32::consts::TAU;
+use std::time::Duration;
 
 use crate::{Manner, SAMPLE_RATE};
 
@@ -47,6 +48,11 @@ pub fn speech_still_fails(volume: u32) -> Vec<i16> {
     samples.extend(fall.concat());
     samples.extend([0; SAMPLE_RATE as usize * 3]);
     samples
+}
+
+/// How long it takes to play them.
+pub fn length(samples: &[i16]) -> Duration {
+    Duration::from_secs(1) * samples.len() as u32 / SAMPLE_RATE
 }
 
 /// One soft note that fades out. `loudness` is a part of the loudest possible.

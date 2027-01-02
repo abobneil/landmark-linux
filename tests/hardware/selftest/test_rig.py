@@ -316,6 +316,7 @@ class Scripts(unittest.TestCase):
     def test_lines_that_would_not_be_checked_are_refused(self):
         for lines in ('expect interrupted "A"\nexpect "B"', 'expect "A"\nrestart Headland', 'expect unspoken "A"\npress Down',
                       'expect "A"\nexpect a sound', 'expect silence for 1 second\nexpect "A"',
+                      'expect the screen off\nexpect "A"', 'expect silence for 1 second\nexpect a sound',
                       'expect "A"\nexpect "B" within the key to sound limit', 'expect "A"\nexpect interrupted "B"'):
             with self.assertRaisesRegex(script.ScriptError, "line 4"):
                 script.parse("Test: x\nrestart Headland\n" + lines)

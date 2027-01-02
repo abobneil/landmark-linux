@@ -30,6 +30,7 @@ Before each test the rig puts the settings that a person can change back to what
 What you can do:
 
 - `press Down`. Keys have their usual names: `Enter`, `Escape`, `Tab`, `Home`, `Left`, `F1`, `a`. Join keys that are held together with a plus sign: `press Insert+Tab`, `press Caps Lock+Tab`, `press Ctrl+Alt+F2`.
+- `press Ctrl+Alt+F1 at the text console`, for keys that go to another console and not to Headland.
 - `type "some words"`.
 
 What you can expect:
@@ -41,7 +42,9 @@ What you can expect:
 - `expect paused "Settings, 2 of 4"`. The shell begins to say this, and the next key press holds it. A later `expect the rest`, after the key press that lets it go on, checks that the words go on where they were.
 - `expect unheard "Settings, 2 of 4"`. The shell says this to a sound device that the rig does not hear.
 - `expect failure of "Settings, 2 of 4"`. The shell reports that it could not speak this.
-- `expect a sound`. The sound at startup, right after the restart. It has to be audible and short, but the rig does not check what kind of sound it is.
+- `expect a sound`. The sound at startup, right after the restart, or the one after a key press whose answer takes a moment. It has to be audible and short, but the rig does not check what kind of sound it is. After a key press, add `within the key to sound limit`.
+- `expect the screen on` and `expect the screen off`. Off means that the laptop's own panel has no power and no light, and that no picture is left in the memory that the screens show.
+- `expect a caption` and `expect no caption`. These and the two before come after the words. The rig only looks whether there is a caption, not what it says.
 - `expect silence for 2 seconds`. Nothing is said for that long.
 - `expect "Settings, 2 of 4" within the key to sound limit`. The limit for this one key press is the one in `rig/limits.py`.
 - `expect key to sound within the limit`. This is the last step of a test with at least 20 key presses. It judges the delays of all of them together, against the limit in `rig/limits.py`.
@@ -70,7 +73,7 @@ Each run leaves a folder in `results/`, which git ignores. A failed test keeps i
 ## What is needed
 
 - On the KVM's computer: Python 3.12 or later, pyserial and ffmpeg. The KVM's keyboard has to be a CH9329 chip, as in the NanoKVM-USB.
-- On the laptop: ssh for a user who can use sudo without a password, `espeak-ng` and `python3` for the tests themselves, and Headland running as `headland-shell.service` with its speech trace on. Its sound has to go to the HDMI port.
+- On the laptop: ssh for a user who can use sudo without a password, `espeak-ng` and `python3` for the tests themselves, and Headland running as `headland-shell.service` with its speech trace on and `HEADLAND_CAPTIONS=always`. Its sound has to go to the HDMI port.
 
 The voice, speed and pitch in the settings have to be the ones the shell uses. `rig/config.py` lists every setting.
 
@@ -108,4 +111,4 @@ The rig asks the laptop for the time all through a test and trusts the fastest a
 
 - The sound is taken from the HDMI port. The laptop's own speakers and headphone socket are not tested.
 - It shows that the sound is that of the right words, not that they are pleasant or easy to understand. That is for a blind tester to judge.
-- The picture on the screen is saved but not checked.
+- A picture of the screen is saved but not checked. The rig only looks whether the screen is on and whether it shows a caption.
