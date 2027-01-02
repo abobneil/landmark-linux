@@ -201,13 +201,14 @@ impl<M: Machine> Shell<M> {
             Event::Returned if !self.away => {}
             Event::Returned => {
                 self.away = false;
+                self.session.came_back();
                 self.machine.in_front(true);
                 self.stop_speech();
                 self.greet();
             }
             Event::ScreenTurned { on, worked } => {
                 let words = self.session.screen_turned(on, worked);
-                self.saved.keep_screen(self.session.is_screen_on());
+                self.saved.keep_screen(self.session.is_screen_wanted());
                 self.messages.remove(SCREEN_NOT_ON);
                 self.messages.remove(SCREEN_NOT_OFF);
                 if worked {
@@ -282,6 +283,8 @@ impl<M: Machine> Shell<M> {
         match reaction.effect {
             None | Some(Effect::Pause) => self.keep_position(),
             Some(Effect::Screen(on)) => {
+                // First, so that it also counts if the shell ends here.
+                self.saved.keep_screen(on);
                 self.speaker.sound_working();
                 self.machine.turn_screen(on);
             }

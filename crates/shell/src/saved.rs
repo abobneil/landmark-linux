@@ -172,12 +172,13 @@ impl Saved {
         self.write(&format!("{mark}{position}"));
     }
 
-    /// Whether the screen was on when the shell failed. At any other start it is
-    /// `usual`, and that is then what the next failure comes back to.
+    /// Whether the person wanted the screen on when the shell failed. At any
+    /// other start it is `usual`, and that is then what the next failure comes
+    /// back to. A note that was cut short counts as off: the screen may be private.
     pub fn screen(&mut self, usual: bool) -> bool {
         let path = self.path.as_ref().map(|path| path.with_file_name("screen"));
         let saved = path.and_then(|path| std::fs::read_to_string(path).ok());
-        let on = saved.map_or(usual, |saved| saved != "off");
+        let on = saved.map_or(usual, |saved| saved == "on");
         self.keep_screen(on);
         on
     }

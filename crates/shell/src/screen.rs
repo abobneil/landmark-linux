@@ -82,7 +82,8 @@ struct Asked {
 enum Why {
     /// The person pressed the key and waits for the answer.
     Key,
-    /// The shell started, or the person came back from another console.
+    /// The shell started, the person came back from another console, or the
+    /// screen did not go on. That it is on as usual is nothing to tell.
     Arrival,
     /// It was off, and now something is wrong. If that ends soon, there is
     /// nothing to tell.
@@ -117,7 +118,10 @@ impl Screen {
     pub fn turn(&self, on: bool) {
         self.change(|wanted| {
             wanted.on = on;
-            wanted.expect(on, Instant::now() + PATIENCE, Why::Key);
+            // At another console the answer has to wait for the way back.
+            if wanted.in_front {
+                wanted.expect(on, Instant::now() + PATIENCE, Why::Key);
+            }
         });
     }
 
@@ -126,8 +130,10 @@ impl Screen {
         self.change(|wanted| {
             wanted.in_front = yes;
             wanted.returned |= yes;
-            if yes && !wanted.on {
-                wanted.expect(false, Instant::now() + PATIENCE, Why::Arrival);
+            if yes {
+                wanted.expect(wanted.on, Instant::now() + PATIENCE, Why::Arrival);
+            } else {
+                wanted.asked = None;
             }
         });
     }
@@ -210,13 +216,15 @@ impl Shared {
         let is_late = !on && worked && std::mem::take(&mut wanted.is_late);
         if let Some(asked) = asked {
             if on && !worked {
-                // Then it counts as off, here and for the person.
+                // Then the person gets it off, and hears whether it is.
                 wanted.on = false;
                 wanted.is_new = true;
+                wanted.expect(false, Instant::now() + PATIENCE, Why::Arrival);
                 self.allow(wanted);
             }
             wanted.is_late = !on && !worked;
-            if !worked || asked.why != Why::Doubt {
+            let is_usual = asked.why == Why::Doubt || on && asked.why == Why::Arrival;
+            if !worked || !is_usual {
                 let _ = events.send(Event::ScreenTurned { on, worked });
             }
             self.changed.notify_all();
@@ -768,7 +776,7 @@ mod tests {
         fake.get().stays_dark = u32::MAX;
         screen.turn(true);
         answer(&inbox, true, false);
-        // It counts as off.
+        answer(&inbox, false, true);
         show(&screen, None);
         wait();
         assert!(!fake.is_readable());
@@ -811,6 +819,23 @@ mod tests {
         assert_eq!(soon, Err(RecvTimeoutError::Timeout));
         answer(&inbox, false, false);
         assert!(!fake.is_readable());
+    }
+
+    #[test]
+    fn a_question_from_before_another_console_is_answered_after_it() {
+        let fake = Fake::default();
+        let (screen, inbox) = start(&fake, true);
+        fake.get().drawing_hangs = true;
+        show(&screen, None);
+        until("drawing", || fake.get().drawings > 0);
+        screen.turn(false);
+        screen.in_front(false);
+        let meanwhile = inbox.recv_timeout(PATIENCE + LOOK);
+        assert_eq!(meanwhile, Err(RecvTimeoutError::Timeout));
+        fake.get().drawing_hangs = false;
+        screen.in_front(true);
+        answer(&inbox, false, true);
+        assert!(!fake.is_readable() && fake.get().panel_is_off);
     }
 
     #[test]

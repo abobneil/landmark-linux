@@ -515,7 +515,7 @@ fn turning_the_screen_off_answers_at_once_and_says_so_when_it_is_true() {
 }
 
 #[test]
-fn a_failure_keeps_the_screen_as_it_was() {
+fn a_failure_keeps_the_screen_as_the_person_wants_it() {
     let folder = TempFolder::new();
     let screen = |usual| Saved::new(Some(&folder)).screen(usual);
     assert!(!screen(false));
@@ -527,11 +527,17 @@ fn a_failure_keeps_the_screen_as_it_was() {
         worked: true,
     });
     assert!(screen(false));
-    rig.take(Event::ScreenTurned {
-        on: false,
-        worked: false,
-    });
+    // From the key press on, and not only once it is off.
+    press_all(&mut rig, &[INSERT, CONTROL, ESCAPE]);
+    assert!(!screen(true));
+    rig.take(screen_off(false));
+    assert!(!screen(true));
+    press_all(&mut rig, &[INSERT, CONTROL, ESCAPE]);
+    assert_eq!(rig.consoles.lock().unwrap().turned, [false, true]);
     assert!(screen(false));
+    // A note that was cut short.
+    std::fs::write(folder.join("screen"), "").unwrap();
+    assert!(!screen(true));
     assert!(!after_shell(&folder, "0", "true"));
     assert!(!screen(false));
 }
@@ -1069,7 +1075,7 @@ fn a_message_that_came_without_sound_is_said_when_sound_returns() {
     rig.take(screen_off(false));
     rig.take(settings_saved(false));
     rig.with_sound();
-    let words = format!("{SCREEN_ON} {NOT_SAVED} {HERE}");
+    let words = format!("{NOT_SAVED} {HERE} {SCREEN_ON}");
     rig.hears(&words);
     rig.repeat();
     rig.until("repeat", |rig| rig.texts("finished").len() == 3);
@@ -1077,7 +1083,7 @@ fn a_message_that_came_without_sound_is_said_when_sound_returns() {
     // Once is enough.
     let returned = rig.lose_sound();
     rig.take(returned);
-    rig.hears(HERE);
+    rig.hears(&format!("{HERE} {SCREEN_ON}"));
 }
 
 #[test]
