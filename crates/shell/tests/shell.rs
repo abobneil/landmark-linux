@@ -1771,6 +1771,19 @@ impl Chance<'_> {
                 down: true,
             })?;
         }
+        if codes.contains(&F2) && !self.away {
+            // Another console comes, and the keys are let go there. The shell
+            // may miss that it came, or that it is gone again.
+            match self.below(4) {
+                0 => return self.give(Event::Left),
+                1 => return self.give(Event::Returned),
+                2 => {
+                    self.give(Event::Left)?;
+                    return self.give(Event::Returned);
+                }
+                _ => {}
+            }
+        }
         // At another console the shell does not see that they are let go.
         for code in codes {
             if !self.away {
@@ -1845,6 +1858,12 @@ impl Chance<'_> {
                 for code in [ESCAPE, ESCAPE, S, ENTER, S, S, S, ENTER] {
                     self.press(&[code])?;
                     self.hear_of(8)?;
+                }
+            }
+            10 if !self.away && self.below(3) == 0 => {
+                self.press(&[INSERT, CONTROL, UP])?;
+                for code in [ESCAPE, ESCAPE, ESCAPE, END, ENTER, DOWN, ENTER] {
+                    self.press(&[code])?;
                 }
             }
             10..=11 => {
@@ -1974,12 +1993,14 @@ impl Chance<'_> {
     }
 
     /// The shell has ended because the person wants to shut down.
-    fn is_over(&self) {
+    fn is_over(&mut self) {
+        self.coming.extend(self.rig.returns.try_iter());
+        let is_lost = |event: &Event| matches!(event, Event::SoundReturned(_));
         let speaker = self.rig.shell.speaker();
         let can_speak = self.plugged.contains(&speaker.device())
             && !speaker.is_changing()
             && speaker.health() == Health::Working
-            && self.coming.is_empty()
+            && !self.coming.iter().any(is_lost)
             && self.rig.sound.name() == speaker.device();
         let file = Settings::load(Some(self.rig.folder));
         if can_speak && file != *self.rig.shell.preferences().kept() {
