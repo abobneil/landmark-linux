@@ -30,14 +30,14 @@
 
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::output::{Output, PIECE, Report};
-use crate::{NoSound, Sound, SpeechEvent, Trace, Voice};
+use crate::{NoSound, Sound, SpeechEvent, Trace, Voice, tones};
 
 /// Quieter than this is silence at the start of an utterance.
 const SILENCE: u16 = 32;
@@ -89,6 +89,8 @@ struct Shared {
     /// Utterances up to this id are over.
     done_up_to: AtomicU64,
     voice_loaded: AtomicBool,
+    /// Which piece of the sound for work comes next, while it is wanted.
+    working: Mutex<Option<usize>>,
     /// How many announcements have failed in a row.
     failures: AtomicU32,
     device: Arc<Report>,
@@ -115,6 +117,7 @@ impl Speaker {
             stopped_up_to: AtomicU64::new(last_id),
             done_up_to: AtomicU64::new(last_id),
             voice_loaded: AtomicBool::new(false),
+            working: Mutex::default(),
             failures: AtomicU32::new(0),
             device: Arc::default(),
         });
@@ -170,8 +173,16 @@ impl Speaker {
         self.generation = generation;
     }
 
+    /// Makes a short sound that says: the key was heard, and the answer takes
+    /// a moment. Words and `stop` cut it short, and if the device is not there
+    /// it is not made up for.
+    pub fn sound_working(&self) {
+        *self.shared.working.lock().unwrap() = Some(0);
+    }
+
     /// Silences everything said so far. Returns at once.
     pub fn stop(&self) {
+        *self.shared.working.lock().unwrap() = None;
         self.shared
             .stopped_up_to
             .store(self.last_id, Ordering::Release);
@@ -213,6 +224,7 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
     /// `before` is the id of the last utterance before the first one.
     fn run<V: Voice>(&mut self, loading: JoinHandle<V>, first_sound: &[i16], before: u64) {
         let mut first_sound = first_sound.chunks(PIECE);
+        let working = tones::working();
         let mut loading = Some(loading);
         let mut voice = None;
         loop {
@@ -233,21 +245,35 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
                 self.output.fade_out();
             }
             let played = if !self.output.is_ready() {
-                self.output.idle()
+                *self.shared.working.lock().unwrap() = None;
+                self.output.idle(&[0; PIECE])
             } else if let Some(piece) = first_sound.next() {
                 self.output.play(piece)
             } else if let Some(voice) = &mut voice
                 && let Some(job) = self.queue.pop_front()
             {
+                *self.shared.working.lock().unwrap() = None;
+                self.output.fade_out();
                 self.say(voice, &job);
                 continue;
+            } else if let Some(piece) = self.next_piece(&working) {
+                self.output.idle(piece)
             } else {
-                self.output.idle()
+                self.output.fade_out();
+                self.output.idle(&[0; PIECE])
             };
             if played.is_err() {
                 thread::sleep(RETRY);
             }
         }
+    }
+
+    /// Of the sound for work, if it is wanted.
+    fn next_piece<'a>(&self, sound: &'a [i16]) -> Option<&'a [i16]> {
+        let mut next = self.shared.working.lock().unwrap();
+        let piece = sound.chunks(PIECE).nth((*next)?);
+        *next = piece.and(next.map(|next| next + 1));
+        piece
     }
 
     /// Takes words out of the queue that were stopped or that belong to a
@@ -362,7 +388,6 @@ impl<S: Sound, F: FnMut(u64)> Player<S, F> {
 mod tests {
     use super::*;
     use crate::fake::{Device, FakeSound, FakeVoice, TempFolder};
-    use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
 
     struct Rig {
@@ -662,6 +687,67 @@ mod tests {
         let tone = rig.sound.heard_samples();
         let tone = tone.iter().filter(|sample| **sample == 9999).count();
         assert_eq!(tone, PIECE * 11);
+    }
+
+    #[test]
+    fn the_sound_for_work_is_played_once_and_whole() {
+        let rig = Rig::new(Device::Playing);
+        until("voice", || rig.health() == Health::Working);
+        rig.speaker.sound_working();
+        let sound: Vec<i16> = tones::working().into_iter().filter(|s| *s != 0).collect();
+        until("sound", || rig.sound.heard_samples().len() >= sound.len());
+        a_while();
+        assert!(rig.sound.heard_samples().starts_with(&sound));
+        // At most a fade to silence.
+        assert!(rig.sound.heard_samples().len() < sound.len() + PIECE);
+        assert!(rig.events().is_empty());
+    }
+
+    #[test]
+    fn words_and_a_stop_cut_the_sound_for_work_short() {
+        for words in ["a", ""] {
+            let mut rig = Rig::new(Device::Playing);
+            until("voice", || rig.health() == Health::Working);
+            let hold = rig.sound.hold_words(3);
+            rig.speaker.sound_working();
+            hold.wait();
+            if words.is_empty() {
+                rig.speaker.stop();
+            } else {
+                rig.speaker.say(words, 175);
+            }
+            drop(hold);
+            a_while();
+            assert_eq!(rig.sound.heard(), words);
+            // The piece being played may still come, and the fade.
+            let most = PIECE * 5 + words.len() * PIECE;
+            assert!(rig.sound.heard_samples().len() <= most, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_lost_sound_for_work_counts_for_nothing() {
+        let rig = Rig::new(Device::Playing);
+        until("voice", || rig.health() == Health::Working);
+        rig.sound.set(Device::RunsDryAfter(2));
+        for _ in 0..FAILURES + 1 {
+            rig.speaker.sound_working();
+            until("it ends", || {
+                rig.speaker.shared.working.lock().unwrap().is_none()
+            });
+        }
+        assert_eq!(rig.health(), Health::Working);
+        assert_eq!(rig.returns.load(Ordering::SeqCst), 0);
+        // Nor does it come later, when a missing device is back.
+        rig.sound.set(Device::Absent);
+        until("device", || rig.health() == Health::NoDevice);
+        let before = rig.sound.heard_samples().len();
+        rig.speaker.sound_working();
+        a_while();
+        rig.sound.set(Device::Playing);
+        until("working", || rig.health() == Health::Working);
+        a_while();
+        assert_eq!(rig.sound.heard_samples().len(), before);
     }
 
     #[test]
