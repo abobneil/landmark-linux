@@ -184,6 +184,8 @@ impl Display for Fake {
     }
 
     fn light(&self) {
+        let may_light = self.get().request.on || self.get().front != OWN;
+        assert!(may_light, "lit while it has to be off");
         self.meanwhile();
         self.get().light();
     }
@@ -411,13 +413,12 @@ fn on_is_not_said_if_the_light_goes_while_the_picture_is_drawn() {
     steps.ask(false);
     steps.after(0);
     steps.ask(true);
-    let (fake, calls) = (steps.fake.clone(), Cell::new(0));
+    let (fake, mut is_over) = (steps.fake.clone(), false);
     let hook = move || {
-        // In the middle of the three lines.
-        if calls.replace(calls.get() + 1) == 2 {
-            assert!(fake.get().readable);
+        // As soon as the first line is there.
+        if fake.get().readable && !std::mem::replace(&mut is_over, true) {
             fake.get().panel_is_on = false;
-            fake.get().faults.light = 1;
+            fake.get().faults.light = 2;
         }
     };
     *steps.fake.hook.borrow_mut() = Some(Box::new(hook));
@@ -425,6 +426,83 @@ fn on_is_not_said_if_the_light_goes_while_the_picture_is_drawn() {
     assert_eq!(steps.worker.pause(), NEXT_TRY);
     assert_eq!(steps.after(200), [(2, true)]);
     assert!(steps.fake.get().readable && steps.fake.get().panel_is_on);
+}
+
+#[test]
+fn a_picture_that_is_no_longer_wanted_gets_no_light() {
+    let mut steps = Steps::new();
+    steps.ask(false);
+    steps.after(0);
+    steps.ask(true);
+    let (fake, screen) = (steps.fake.clone(), Screen(steps.screen.0.clone()));
+    let hook = move || {
+        let mut computer = fake.get();
+        assert!(computer.request.on || !(computer.readable && computer.panel_is_on));
+        // The key comes again as soon as the first line is there.
+        if computer.readable && computer.request.on {
+            computer.panel_is_on = false;
+            computer.request = Request {
+                number: 3,
+                on: false,
+                in_front: true,
+            };
+            screen.ask(computer.request);
+        }
+    };
+    *steps.fake.hook.borrow_mut() = Some(Box::new(hook));
+    assert_eq!(steps.after(0), []);
+    assert!(!steps.fake.get().panel_is_on);
+    assert_eq!(steps.after(0), [(3, true)]);
+    assert!(steps.is_dark());
+}
+
+#[test]
+fn off_is_taken_back_before_anything_else_once_the_memory_stays_readable() {
+    let mut steps = Steps::new();
+    steps.ask(false);
+    steps.after(0);
+    steps.fake.get().memory += 1;
+    steps.fake.get().readable = true;
+    steps.fake.get().faults.blackening = true;
+    // A display that takes its time for the connectors.
+    let (sender, receiver) = channel();
+    steps.worker.events = sender;
+    let (answers, was_taken_back) = (Rc::new(receiver), Rc::new(Cell::new(false)));
+    let (inbox, seen) = (answers.clone(), was_taken_back.clone());
+    steps.fake.hook.replace(Some(Box::new(move || {
+        let answer = inbox.try_recv();
+        seen.set(seen.get() || matches!(answer, Ok(Event::ScreenTurned { worked: false, .. })));
+    })));
+    steps.after(500);
+    assert!(was_taken_back.get());
+    assert!(answers.try_recv().is_err());
+}
+
+#[test]
+fn another_console_gets_its_light_also_at_a_later_try() {
+    let mut steps = Steps::new();
+    steps.ask(false);
+    steps.after(0);
+    let away = Request {
+        number: 2,
+        on: false,
+        in_front: false,
+    };
+    steps.fake.get().request = away;
+    steps.screen.ask(away);
+    // The person is back already, and the shell does not know it.
+    for _ in 0..3 {
+        assert_eq!(steps.after(500), []);
+        assert!(steps.is_dark());
+    }
+    steps.fake.get().front = OTHER;
+    steps.fake.get().faults.light = TRIES;
+    for _ in 1..TRIES {
+        assert_eq!(steps.after(500), []);
+        assert!(!steps.fake.get().panel_is_on);
+    }
+    steps.after(500);
+    assert!(steps.fake.get().panel_is_on);
 }
 
 #[test]
