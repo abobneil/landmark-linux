@@ -1303,6 +1303,15 @@ fn nobody_is_left_silent_while_any_device_plays() {
     rig.press(ENTER);
     rig.press(LEFT);
     rig.change_device(OTHER);
+    rig.hears("Screen. If you hear these words clearly, press Enter.");
+    rig.after(11);
+    rig.change_device(USUAL);
+    // That another one plays was told already.
+    rig.hears("No key was pressed. Back to Speakers or headphones.");
+
+    rig.press(ENTER);
+    rig.press(LEFT);
+    rig.change_device(OTHER);
     rig.press(ENTER);
     rig.hears("Kept. Screen.");
     rig.sound.unplug(OTHER);
@@ -1720,11 +1729,7 @@ impl Chance<'_> {
                 let kept = preferences.kept().sound_device.clone();
                 (kept.unwrap_or_default(), preferences.playing().to_string())
             });
-            let is_open = preferences.is_trying_device()
-                && self.other_device.as_ref().is_some_and(|(_, device)| {
-                    preferences.heard().is_none_or(|heard| heard == device)
-                });
-            let other = if is_open {
+            let other = if preferences.is_trying_device() {
                 self.other_device.clone()
             } else {
                 other

@@ -83,6 +83,9 @@ pub struct Shell<M> {
     waiting: Option<String>,
     last_key: Instant,
     messages: Messages,
+    /// The device that plays in place of the one the person decided on. They are
+    /// told once.
+    other_device: Option<String>,
     /// How far the last words were heard, and on which sound device.
     progress: Arc<Progress>,
     said_on: String,
@@ -116,9 +119,6 @@ impl<M: Machine> Shell<M> {
             greeting = Session::arrive;
         }
         let kept = session.preferences().kept().clone();
-        if session.preferences().is_other_device() {
-            messages.add(OTHER_DEVICE);
-        }
         if !session.preferences().is_usual(speaker.device()) {
             saved.begin_device(speaker.device());
         }
@@ -135,6 +135,7 @@ impl<M: Machine> Shell<M> {
             waiting: None,
             last_key: Instant::now(),
             messages,
+            other_device: None,
             progress: Arc::default(),
             said_on: String::new(),
             greeting: Some(greeting),
@@ -245,7 +246,6 @@ impl<M: Machine> Shell<M> {
     }
 
     fn sound_returned(&mut self, returned: &Returned) {
-        let before = self.speaker.device().to_string();
         let changed = self.speaker.is_changing();
         if !self.speaker.returned(returned) {
             return;
@@ -262,13 +262,7 @@ impl<M: Machine> Shell<M> {
             waiting = Some(self.session.device_failed(here));
         }
         self.session.plays_on(here);
-        {
-            let preferences = self.session.preferences();
-            let is_new = here != before && !has_failed || preferences.heard() != Some(here);
-            if is_new && preferences.is_other_device() {
-                self.messages.add(OTHER_DEVICE);
-            }
-        }
+        self.follow_preferences();
         if let Some(words) = waiting {
             self.say(&words);
         } else if changed {
@@ -369,8 +363,15 @@ impl<M: Machine> Shell<M> {
             self.speaker.sound_working();
         }
         self.speaker.use_devices(preferences.devices());
-        if !preferences.is_other_device() && !preferences.is_trying_device() {
-            self.messages.remove(OTHER_DEVICE);
+        if !preferences.is_trying_device() {
+            let other = preferences.is_other_device().then(|| preferences.playing());
+            if other != self.other_device.as_deref() {
+                self.other_device = other.map(Into::into);
+                self.messages.remove(OTHER_DEVICE);
+                if other.is_some() {
+                    self.messages.add(OTHER_DEVICE);
+                }
+            }
         }
         if *preferences.kept() != self.kept {
             self.kept = preferences.kept().clone();

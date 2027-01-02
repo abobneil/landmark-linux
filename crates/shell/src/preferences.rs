@@ -154,7 +154,7 @@ impl Preferences {
 
     /// Whether another device plays than the one the person decided on.
     pub fn is_other_device(&self) -> bool {
-        !self.is_trying_device() && (self.is_dropped || self.playing != self.device())
+        self.is_dropped || self.playing != self.device()
     }
 
     pub fn heard(&self) -> Option<&str> {
