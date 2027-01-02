@@ -6,7 +6,7 @@ from . import RigError, script
 PLACE = "/usr/local/lib/headland-standin"
 UNIT = "headland-standin.service"
 SETTINGS = {"HEADLAND_SERVICE": UNIT, "HEADLAND_PROGRAM": f"{PLACE}/standin.py",
-            "HEADLAND_TRACE": "/run/headland-standin/speech-trace.jsonl"}
+            "HEADLAND_TRACE": "/run/headland-standin/speech-trace.jsonl", "HEADLAND_SETTINGS": ""}
 
 # The mistake the stand-in makes -> what the rig has to say about it, and about nothing else.
 MISTAKES = {

@@ -1,15 +1,23 @@
-Test: What can I do here, with Insert, Caps Lock and F1
+Test: What can I do here, with Insert, Caps Lock and F1, and twice for Help
 
 restart Headland
 expect a sound within 3 seconds
 expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
 press Insert+H
 expect interrupted "Enter, open Notes. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
+press Down
+expect "Settings, 2 of 4"
 press Caps Lock+H
-expect interrupted "Enter, open Notes. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
+expect interrupted "Enter, open Settings. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
+press Up
+expect "Notes, 1 of 4"
 press F1
 expect "Enter, open Notes. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
 press Enter
 expect interrupted "Notes. This is not built yet. Press Escape to go back."
 press F1
-expect "Up or Down, previous or next paragraph. Home or End, first or last paragraph. Escape, go back."
+expect interrupted "Up or Down, previous or next paragraph. Home or End, first or last paragraph. Escape, go back."
+press F1
+expect "Help. Find a command, 1 of 5."
+press Escape
+expect "Notes. This is not built yet. Press Escape to go back."

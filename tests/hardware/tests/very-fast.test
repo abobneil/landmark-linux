@@ -1,0 +1,15 @@
+Test: Very fast speech is whole
+# At 450 words a minute the voice begins to speed up finished sound. Much faster speech, up to 900, is
+# right as well, but too short for the rig to tell its words apart.
+Settings: rate=425
+
+restart Headland
+expect a sound within 3 seconds
+expect "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press Insert+Control+Up
+speech is now 450 words a minute
+expect "450 words a minute"
+press F1
+expect "Enter, open Notes. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
+press Insert+Tab
+expect "Launcher, list. Notes, 1 of 4."

@@ -1,0 +1,28 @@
+Test: A sound device that nobody hears gives way to the one before
+# The rig hears the screen's sound device and not the laptop's own speakers, like a person whose
+# headphones are not there.
+
+restart Headland
+expect a sound within 3 seconds
+expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press s
+expect "Settings, 2 of 4"
+press Enter
+expect "Settings. Speech rate, 175 words a minute, 1 of 7."
+press End
+expect "Screen at startup, on, 7 of 7"
+press Up
+expect "Sound device, Screen, 6 of 7"
+press Enter
+expect "Sound device, Screen. Enter to keep. Escape to cancel."
+press Left
+expect unheard "Speakers or headphones. If you hear these words clearly, press Enter." within 5 seconds
+expect "No key was pressed. Back to Screen." within 15 seconds
+press Insert+Tab
+expect "Settings, list, opened from Launcher. Sound device, Screen, 6 of 7."
+press Enter
+expect "Sound device, Screen. Enter to keep. Escape to cancel."
+press Left
+expect unheard "Speakers or headphones. If you hear these words clearly, press Enter." within 5 seconds
+press Insert+Control+R
+expect "Speech restored." within 5 seconds

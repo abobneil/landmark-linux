@@ -1,0 +1,13 @@
+Test: Shift holds the words, and they go on from there
+
+restart Headland
+expect a sound within 3 seconds
+expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press F1
+expect paused "Enter, open Notes. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
+press Shift
+expect silence for 3 seconds
+press Shift
+expect the rest
+press Down
+expect "Settings, 2 of 4"

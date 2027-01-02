@@ -1,4 +1,5 @@
 """The test laptop, reached with ssh: its service, its clock, its speech trace, its speech engine."""
+import functools
 import json
 import shlex
 import subprocess
@@ -21,6 +22,7 @@ class Target:
         self.service = settings["HEADLAND_SERVICE"]
         self.program = settings["HEADLAND_PROGRAM"]
         self.trace_path = settings["HEADLAND_TRACE"]
+        self.settings_path = settings["HEADLAND_SETTINGS"]
         self.voice = [settings[f"HEADLAND_{x}"] for x in ("VOICE", "RATE", "PITCH")]
         self.ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=2",
                     "-o", "ControlMaster=auto", "-o", f"ControlPath={folder}/ssh", "-o", "ControlPersist=20"]
@@ -38,8 +40,9 @@ class Target:
     def root(self, script, **options):
         return self.run("sudo bash -c " + shlex.quote(script), **options)
 
+    @functools.cached_property
     def audio_device(self):
-        """Where the running shell sends its sound."""
+        """Where the shell sends its sound, unless the person chose something else."""
         found = self.root(f"systemctl start {self.service}; tr '\\0' '\\n' < /proc/$(systemctl show -P MainPID "
                           f"{self.service})/environ | sed -n 's/^HEADLAND_AUDIO_DEVICE=//p'").decode().strip()
         return found or "default"
@@ -50,6 +53,28 @@ class Target:
 
     def disconnect(self):
         subprocess.run([*self.ssh, "-O", "exit", self.name], capture_output=True)
+
+    def choose_settings(self, chosen):
+        """Put these settings in the place of the person's own, for the next start. See script.Test."""
+        if not self.settings_path:
+            return
+        path = shlex.quote(self.settings_path)
+        if chosen is None:
+            write = f"rm -f {path}"
+        else:
+            # Otherwise Headland asks whether the person hears it.
+            lines = {"heard_device": chosen.get("sound_device") or self.audio_device, **chosen}
+            text = "".join(f"{name}={value}\n" for name, value in lines.items())
+            write = f"printf %s {shlex.quote(text)} > {path}; chown --reference=$(dirname {path}) {path}; chmod 600 {path}"
+        self.root(f"set -e; systemctl stop {self.service}; cd $(dirname {path}); "
+                  f"[ -e before-tests ] || if [ -e {path} ]; then cp -p {path} before-tests; else touch before-tests; fi; "
+                  f"{write}")
+
+    def restore_settings(self):
+        if self.settings_path:
+            path = shlex.quote(self.settings_path)
+            self.root(f"cd $(dirname {path}) 2>/dev/null && [ -e before-tests ] || exit 0; systemctl stop {self.service}; "
+                      f"if [ -s before-tests ]; then mv before-tests {path}; else rm -f before-tests {path}; fi")
 
     def restart_shell(self, wait=True):
         """Start the shell afresh with an empty trace. Returns the moment it was told to start.
@@ -81,12 +106,15 @@ class Target:
             self.disconnect()
         raise RigError(f"the laptop did not come back within {timeout} seconds of restarting")
 
-    def reference(self, text, rate=None):
+    def reference(self, text, rate=None, pitch=None):
         """The same words from the laptop's own eSpeak NG, as (samples per second, 16-bit mono data)."""
-        voice, usual, pitch = self.voice
-        key = (text, str(rate or usual))
+        voice, usual_rate, usual_pitch = self.voice
+        rate, pitch = int(rate or usual_rate), int(usual_pitch if pitch is None else pitch)
+        key = (text, rate, pitch)
         if key not in self.references:
-            out = self.run(shlex.join(["espeak-ng", "-v", voice, "-s", key[1], "-p", pitch, "--stdout", "--", text]))
+            if rate >= 450:  # as the shell does, see espeak.rs
+                rate += rate // 7
+            out = self.run(shlex.join(["espeak-ng", "-v", voice, "-s", str(rate), "-p", str(pitch), "--stdout", "--", text]))
             if out[:4] != b"RIFF":
                 raise RigError("eSpeak NG on the laptop gave no sound")
             self.references[key] = (int.from_bytes(out[24:28], "little"), out[44:len(out) // 2 * 2])

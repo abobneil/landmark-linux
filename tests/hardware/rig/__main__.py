@@ -73,11 +73,11 @@ class Report:
     def keep_references(self, target):
         folder = self.folder / "references"
         folder.mkdir(exist_ok=True)
-        for number, ((text, speed), (rate, data)) in enumerate(target.references.items() if target else ()):
+        for number, ((text, speed, pitch), (rate, data)) in enumerate(target.references.items() if target else ()):
             with wave.open(str(folder / f"{number}.wav"), "wb") as out:
                 out.setparams((1, 2, rate, 0, "NONE", ""))
                 out.writeframes(data)
-            (folder / f"{number}.txt").write_text(f"{speed}\n{text}\n")
+            (folder / f"{number}.txt").write_text(f"{speed} words a minute, pitch {pitch}\n{text}\n")
 
     def finish(self, target=None, bench=None):
         def every(name):
@@ -186,6 +186,7 @@ def main():
                 if installed:
                     standin.remove(target)
                 elif runner:
+                    target.restore_settings()
                     target.restart_shell()
                 break
             except RigError as error:

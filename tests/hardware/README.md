@@ -25,6 +25,8 @@ The first step is one of these:
 - `restart Headland` starts the shell again. Nothing else on the computer restarts.
 - `restart the computer` restarts all of it. Time limits then count from the moment the system begins to load, because Headland cannot make the firmware before it faster.
 
+Before each test the rig puts the settings that a person can change back to what they are at first. If a test needs others, name them in a line under the title, as they are in Headland's file: `Settings: rate=300, volume=20`. `Settings: none` is a computer that Headland was just installed on, where it asks whether the person hears it. After the last test the settings are what they were before the run.
+
 What you can do:
 
 - `press Down`. Keys have their usual names: `Enter`, `Escape`, `Tab`, `Home`, `Left`, `F1`, `a`. Join keys that are held together with a plus sign: `press Insert+Tab`, `press Caps Lock+Tab`, `press Ctrl+Alt+F2`.
@@ -36,6 +38,8 @@ What you can expect:
 - `expect interrupted "Settings, 2 of 4"`. The shell begins to say this, and the next key press cuts it off.
 - `expect interrupted sound`. The same for the startup sound. The next key press comes a tenth of a second into it.
 - `expect unspoken "Settings, 2 of 4"`. The shell means to say this, but a key press comes before it begins. This line goes before `expect interrupted sound`.
+- `expect paused "Settings, 2 of 4"`. The shell begins to say this, and the next key press holds it. A later `expect the rest`, after the key press that lets it go on, checks that the words go on where they were.
+- `expect unheard "Settings, 2 of 4"`. The shell says this to a sound device that the rig does not hear.
 - `expect failure of "Settings, 2 of 4"`. The shell reports that it could not speak this.
 - `expect a sound`. The sound at startup, right after the restart. It has to be audible and short, but the rig does not check what kind of sound it is.
 - `expect silence for 2 seconds`. Nothing is said for that long.
@@ -44,7 +48,7 @@ What you can expect:
 
 Add a time limit with `within 300 milliseconds` or `within 2 seconds`. It counts from the key press to the moment the sound is heard, and for a second utterance from the end of the first. Without one, the limit is half a second after a key press and five seconds after a restart.
 
-If a test changes how fast Headland speaks, say so on the next line: `speech is now 220 words a minute`. The sound is compared with speech of that speed.
+If a test changes how fast Headland speaks, say so on the next line: `speech is now 220 words a minute`. The sound is compared with speech of that speed. `pitch is now 60 percent` does the same for the pitch.
 
 You never have to say what should not happen. Anything else the shell says, speech that is cut off or could not be spoken, a pressed key it does not receive and a sound that nothing explains all fail the test.
 

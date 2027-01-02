@@ -145,6 +145,15 @@ class Words(unittest.TestCase):
         self.assertIn("never started", self.interrupt(queued=1, cancelled=3.01))
         self.assertIn("not interrupted", self.interrupt(queued=1, started=1.1, finished=2))
 
+    def test_held_words_go_on_after_the_next_key(self):
+        group = runner.Group(script.Step(1, "press", "Down"), [script.Step(2, "expect", "A", paused=True)])
+        group.until = 3.0
+        for times, right in (({"queued": 1, "started": 1.1, "finished": 6}, True),
+                             ({"queued": 1, "started": 1.1, "finished": 2}, False),
+                             ({"queued": 1, "started": 1.1, "cancelled": 3.1}, False), ({"queued": 1}, False)):
+            group.utterances = [runner.Utterance(1, "A", times)]
+            self.assertEqual(not runner.word_problems(group), right)
+
     def test_unspoken_words_are_dropped_before_they_begin(self):
         group = runner.Group(script.Step(1, "restart shell"), [script.Step(2, "expect", "A", unspoken=True)])
         group.until = 2.0
@@ -173,9 +182,9 @@ class Startup(unittest.TestCase):
         begun = len(before) / rate
         group.utterances = [runner.Utterance(1, "A", {"started": begun, "finished": begun + len(speech) / rate})]
         recording = mock.Mock(data=data, sample_at=lambda t: int(t * rate), time_of=lambda s: s / rate)
-        made = runner.Runner(mock.Mock(reference=lambda *_: (RATE, runner.array.array("h", reference).tobytes())), None, {})
+        made = runner.Runner(mock.Mock(reference=lambda *_, **__: (RATE, runner.array.array("h", reference).tobytes())), None, {})
         result = runner.Result("x")
-        made._judge_sound(result, [group], recording, lambda _, text: result.failures.append(text), whole=True)
+        made._judge_sound(result, [group], recording, lambda _, text: result.failures.append(text), {}, whole=True)
         return " / ".join(result.failures)
 
     def test_a_short_sound_passes(self):
@@ -187,6 +196,59 @@ class Startup(unittest.TestCase):
     def test_untraced_words_are_no_startup_sound(self):
         self.assertIn("nothing in the trace explains", self.judge(extra=1.0))
         self.assertIn("nothing in the trace explains", self.judge(length=0.65))
+
+
+class Held(unittest.TestCase):
+    """Words that a key holds and another one lets go on, judged from a made-up recording."""
+
+    def judge(self, skipped=0.0, again=2, stops=True):
+        rate, speech = RATE, babble(1, take=again)
+        at = int(0.6 * rate)  # into the words
+        quiet = [0.0] * rate
+        held = quiet * 2 if stops else speech[at:at + rate // 2] + quiet * 2
+        samples = quiet + speech[:at] + held + speech[at + int(skipped * rate):] + quiet
+        go_on = 1 + 0.6 + len(held) / rate
+        data = runner.array.array("h", [int(s) for s in samples for _ in (0, 1)]).tobytes()
+        test = script.parse('Test: x\nrestart Headland\nexpect paused "A"\npress Shift\n'
+                            'expect silence for 1 second\npress Shift\nexpect the rest')
+        groups = runner.group_steps(test.steps)
+        for group, began in zip(groups, (0.9, 1.6, go_on)):
+            group.began = group.at = began
+            group.keys = [(began, "shift")]
+        groups[0].utterances = [runner.Utterance(1, "A", {"started": 1.0, "finished": go_on + 0.9})]
+        recording = mock.Mock(data=data, sample_at=lambda t: int(t * rate), time_of=lambda s: s / rate)
+        reference = lambda *_, **__: (RATE, pcm(babble(1)))  # noqa: E731
+        made, result = runner.Runner(mock.Mock(reference=reference), None, {}), runner.Result("x")
+        with mock.patch.object(runner.capture, "RATE", rate):
+            made._judge_sound(result, groups, recording, lambda _, text: result.failures.append(text), {}, whole=True)
+        return " / ".join(result.failures)
+
+    def test_words_that_go_on_where_they_were_pass(self):
+        self.assertEqual(self.judge(), "")
+
+    def test_words_that_are_lost_fail(self):
+        self.assertIn("the rest of the words", self.judge(skipped=0.5))
+
+    def test_words_that_are_not_held_fail(self):
+        self.assertIn("went on", self.judge(stops=False))
+
+
+class Chosen(unittest.TestCase):
+    def test_settings_come_before_the_first_step(self):
+        read = lambda line: script.parse(f"Test: x\n{line}\nrestart Headland").settings  # noqa: E731
+        self.assertEqual(read(""), {})
+        self.assertIsNone(read("Settings: none"))
+        self.assertEqual(read("Settings: rate=300, volume=20"), {"rate": "300", "volume": "20"})
+        for wrong in ("Settings: fast", "Settings:", "Settings: rate="):
+            with self.assertRaisesRegex(script.ScriptError, "line 2"):
+                read(wrong)
+        with self.assertRaisesRegex(script.ScriptError, "line 3"):
+            script.parse("Test: x\nrestart Headland\nSettings: rate=300")
+
+    def test_held_words_need_their_rest(self):
+        for lines in ('expect paused "A"\npress Shift', 'expect "A"\npress Shift\nexpect the rest'):
+            with self.assertRaises(script.ScriptError):
+                script.parse("Test: x\nrestart Headland\n" + lines)
 
 
 class KeyToSound(unittest.TestCase):

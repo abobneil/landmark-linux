@@ -12,6 +12,8 @@ press F1
 expect interrupted "Enter, open Settings. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
 press Control
 expect silence for 2 seconds
+press Insert+Tab
+expect "Launcher, list. Settings, 2 of 4."
 press F1
 expect interrupted "Enter, open Settings. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
 press Control

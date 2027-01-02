@@ -1,0 +1,17 @@
+Test: Keys say what they do, and do nothing
+
+restart Headland
+expect a sound within 3 seconds
+expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press Insert+1
+expect "Keyboard help on. Press a key to hear its use. Command 1 to exit."
+press Down
+expect "Down. Next item."
+press Tab
+expect "Tab. Not used."
+press Escape
+expect "Escape. Go back. Press it again to leave keyboard help."
+press Escape
+expect "Keyboard help off"
+press Insert+Tab
+expect "Launcher, list. Notes, 1 of 4."

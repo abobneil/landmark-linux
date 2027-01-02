@@ -1,0 +1,34 @@
+Test: Help has the keys, and finds a command
+
+restart Headland
+expect a sound within 3 seconds
+expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press h
+expect "Help, 3 of 4"
+press Enter
+expect "Help. Find a command, 1 of 5."
+press Down
+expect "Keys everywhere, 2 of 5"
+press Enter
+expect interrupted "Keys everywhere. Command key, Insert, or Caps Lock, 1 of 12."
+press Down
+expect "Stop speaking, Control, 2 of 12"
+press Escape
+expect "Help. Keys everywhere, 2 of 5."
+press Home
+expect "Find a command, 1 of 5"
+press Enter
+expect interrupted "Find a command. Type to search. Command key, Insert, or Caps Lock, 1 of 18."
+press t
+expect interrupted "T. Text console, Control Alt F1 to F6, 1 of 6."
+press Backspace
+expect interrupted "T deleted. Command key, Insert, or Caps Lock, 1 of 18."
+press q
+expect "Q. Stop speaking, Control, 1 of 2."
+press Down
+expect "Faster, Command Control Up, 2 of 2"
+press Enter
+speech is now 200 words a minute
+expect "200 words a minute"
+press Insert+Tab
+expect "Launcher, list. Help, 3 of 4."

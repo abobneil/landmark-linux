@@ -1,0 +1,10 @@
+Test: The first start asks once whether the person hears it
+Settings: none
+
+restart Headland
+expect a sound within 3 seconds
+expect "Headland. Launcher. Notes, 1 of 4. If you hear these words clearly, press Enter." within 3 seconds
+press Enter
+expect "Launcher. Notes, 1 of 4."
+press Down
+expect "Settings, 2 of 4"
