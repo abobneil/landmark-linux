@@ -472,6 +472,8 @@ impl Session {
         if number == self.own_console {
             return Reaction::say(self.where_am_i());
         }
+        // The other console will be seen.
+        self.screen = None;
         Reaction {
             say: None,
             effect: Some(Effect::Console(number)),

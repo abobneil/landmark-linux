@@ -3,7 +3,7 @@
 
 use std::ops::ControlFlow;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -33,15 +33,13 @@ const H: u16 = 35;
 const F1: u16 = 59;
 const F2: u16 = 60;
 const END: u16 = 107;
+const UP: u16 = 103;
 const DOWN: u16 = 108;
 const INSERT: u16 = 110;
 
 #[derive(Default)]
 struct Consoles {
-    broken: bool,
     shown: Vec<u8>,
-    /// How many utterances were queued when the console was asked for.
-    queued_before: usize,
     /// What the screen was told.
     captions: Vec<Option<String>>,
     turned: Vec<bool>,
@@ -50,7 +48,6 @@ struct Consoles {
 
 struct FakeMachine {
     consoles: Arc<Mutex<Consoles>>,
-    trace: PathBuf,
 }
 
 impl Machine for FakeMachine {
@@ -67,14 +64,8 @@ impl Machine for FakeMachine {
         self.consoles.lock().unwrap().in_front.push(yes);
     }
 
-    fn show_console(&mut self, number: u8) -> Result<(), String> {
-        let mut consoles = self.consoles.lock().unwrap();
-        consoles.queued_before = texts(&self.trace, "queued").len();
-        if consoles.broken {
-            return Err("broken".into());
-        }
-        consoles.shown.push(number);
-        Ok(())
+    fn show_console(&mut self, number: u8) {
+        self.consoles.lock().unwrap().shown.push(number);
     }
 }
 
@@ -139,7 +130,6 @@ impl<'a> Rig<'a> {
         let consoles = Arc::new(Mutex::new(Consoles::default()));
         let machine = FakeMachine {
             consoles: consoles.clone(),
-            trace,
         };
         let session = Session::new(preferences, 1);
         Self {
@@ -162,6 +152,13 @@ impl<'a> Rig<'a> {
     fn press(&mut self, code: u16) {
         self.take(Event::Key { code, down: true });
         self.take(Event::Key { code, down: false });
+    }
+
+    fn go_to_console_2(&mut self) {
+        for code in [CONTROL, ALT, F2] {
+            self.take(Event::Key { code, down: true });
+        }
+        self.take(Event::Left);
     }
 
     fn until(&self, what: &str, condition: impl Fn(&Self) -> bool) {
@@ -332,25 +329,28 @@ fn speaks_of_a_console_only_once_it_is_there() {
     let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
-    let leave = |rig: &mut Rig| {
-        for code in [CONTROL, ALT, F2] {
-            rig.take(Event::Key { code, down: true });
-        }
-    };
+    let before = rig.sound.heard_samples().len();
+    press_all(&mut rig, &[CONTROL, ALT, F2]);
+    // The key is answered at once, and nothing waits for the kernel.
+    rig.until("sound", |rig| rig.sound.heard_samples().len() > before);
+    rig.shell.tick(Instant::now());
+    assert_eq!(rig.texts("queued"), [GREETING]);
+    rig.press(DOWN);
+    rig.hears("Settings, 2 of 4");
 
-    rig.consoles.lock().unwrap().broken = true;
-    leave(&mut rig);
-    rig.hears("Text console 2 did not open. Launcher. Notes, 1 of 4.");
-    assert_eq!(rig.consoles.lock().unwrap().queued_before, 1);
+    rig.shell.tick(Instant::now() + Duration::from_secs(2));
+    rig.hears("Text console 2 did not open. Launcher. Settings, 2 of 4.");
+    rig.press(UP);
+    assert_eq!(rig.consoles.lock().unwrap().in_front, [false, true]);
+
     for code in [CONTROL, ALT, F2] {
-        rig.take(Event::Key { code, down: false });
+        rig.take(Event::Key { code, down: true });
     }
-
-    rig.consoles.lock().unwrap().broken = false;
-    leave(&mut rig);
+    rig.take(Event::Left);
     rig.hears(WAY_BACK);
-    assert_eq!(rig.consoles.lock().unwrap().queued_before, 2);
-    assert_eq!(rig.consoles.lock().unwrap().shown, [2]);
+    rig.shell.tick(Instant::now() + Duration::from_secs(2));
+    assert_eq!(rig.texts("queued").last().unwrap(), WAY_BACK);
+    assert_eq!(rig.consoles.lock().unwrap().shown, [2, 2]);
 
     // These were typed before the switch, but come late.
     for code in [CONTROL, ALT, F2] {
@@ -373,9 +373,7 @@ fn says_again_how_to_come_back_if_that_was_cut_off() {
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
     let hold = rig.sound.hold_words(2);
-    for code in [CONTROL, ALT, F2] {
-        rig.take(Event::Key { code, down: true });
-    }
+    rig.go_to_console_2();
     hold.wait();
     rig.sound.set(Device::Absent);
     drop(hold);
@@ -561,10 +559,24 @@ fn captions_go_with_the_words_while_they_are_on() {
 fn the_screen_knows_which_console_is_in_front() {
     let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
-    press_all(&mut rig, &[CONTROL, ALT, F2]);
+    rig.go_to_console_2();
     rig.take(Event::Returned);
     rig.take(Event::Left);
-    assert_eq!(rig.consoles.lock().unwrap().in_front, [false, true, false]);
+    let in_front = [false, false, true, false];
+    assert_eq!(rig.consoles.lock().unwrap().in_front, in_front);
+}
+
+#[test]
+fn a_very_short_stay_at_another_console_is_a_return() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    press_all(&mut rig, &[CONTROL, ALT, F2]);
+    rig.take(Event::Returned);
+    rig.hears(HERE);
+    rig.shell.tick(Instant::now() + Duration::from_secs(2));
+    assert_eq!(rig.texts("queued"), [GREETING, HERE]);
+    assert_eq!(rig.consoles.lock().unwrap().in_front, [false, true]);
 }
 
 #[test]
@@ -844,9 +856,7 @@ fn ends_as_well_if_the_way_back_from_a_console_does_not_come_through() {
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
     rig.sound.set(Device::RunsDryAfter(20));
-    for code in [CONTROL, ALT, F2] {
-        rig.take(Event::Key { code, down: true });
-    }
+    rig.go_to_console_2();
     rig.settle();
     assert!(rig.ends());
     assert_eq!(rig.texts("failed"), [WAY_BACK; 5]);
@@ -1131,7 +1141,7 @@ fn a_message_is_heard_once_later_words_are() {
 fn a_message_waits_for_a_person_at_another_console() {
     let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
-    press_all(&mut rig, &[CONTROL, ALT, F2]);
+    rig.go_to_console_2();
     rig.hears(WAY_BACK);
     rig.take(settings_saved(false));
     rig.take(screen_off(false));

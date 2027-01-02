@@ -152,9 +152,7 @@ impl Machine for NoConsole {
 
     fn in_front(&mut self, _: bool) {}
 
-    fn show_console(&mut self, _: u8) -> Result<(), String> {
-        Err("there is none".into())
-    }
+    fn show_console(&mut self, _: u8) {}
 }
 
 fn open_trace() -> Trace {

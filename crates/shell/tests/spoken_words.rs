@@ -957,6 +957,9 @@ fn screen_off_and_on() {
     assert_eq!(person.session.screen_turned(false, true), "Screen off");
     person.press("insert+tab", "Launcher, list. Notes, 1 of 4. Screen off.");
     // The other consoles are always shown.
+    person.react("control+alt+f2");
+    person.press("insert+tab", "Launcher, list. Notes, 1 of 4.");
+    person.session.screen_turned(false, true);
     person.session.came_back();
     person.press("insert+tab", "Launcher, list. Notes, 1 of 4.");
     person.session.screen_turned(false, false);

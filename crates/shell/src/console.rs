@@ -9,7 +9,6 @@ use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::sync::mpsc::Sender;
 use std::thread;
-use std::time::{Duration, Instant};
 
 use headland_shell::captions::Caption;
 use headland_shell::picture::Picture;
@@ -30,9 +29,6 @@ const EMPTY: &[u8] = b"\x1b[?25l\x1b[9;0]\x1b[H\x1b[2J";
 
 /// The kernel writes the name of the console in front here, such as "tty1".
 const FRONT: &str = "/sys/class/tty/tty0/active";
-
-/// How long the kernel gets to bring another console to the front.
-const SWITCH_TIME: Duration = Duration::from_secs(1);
 
 /// The console on standard input, and the screen behind it.
 pub struct Console {
@@ -104,29 +100,19 @@ impl Machine for Console {
         self.screen.in_front(yes);
     }
 
-    fn show_console(&mut self, number: u8) -> Result<(), String> {
-        let switch = || -> io::Result<()> {
+    fn show_console(&mut self, number: u8) {
+        // The kernel may take long, and the keys must not wait for it.
+        let switch = move || {
             let wanted = libc::c_ulong::from(number);
             // SAFETY: a valid file descriptor and a plain number.
-            check(unsafe { libc::ioctl(libc::STDIN_FILENO, VT_ACTIVATE, wanted) })?;
-            // That was only the request.
-            let mut front = File::open(FRONT)?;
-            let deadline = Instant::now() + SWITCH_TIME;
-            while front_console(&mut front)? != number {
-                if Instant::now() > deadline {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                thread::sleep(Duration::from_millis(5));
+            let asked = unsafe { libc::ioctl(libc::STDIN_FILENO, VT_ACTIVATE, wanted) };
+            if let Err(problem) = check(asked) {
+                eprintln!("cannot show console {number}: {problem}");
             }
-            Ok(())
         };
-        // Nothing may be drawn over the other console, not even the rest of a
-        // picture that is being drawn now.
-        self.screen.in_front(false);
-        switch().map_err(|error| {
-            self.screen.in_front(true);
-            error.to_string()
-        })
+        if let Err(problem) = thread::Builder::new().spawn(switch) {
+            eprintln!("cannot show console {number}: {problem}");
+        }
     }
 }
 
