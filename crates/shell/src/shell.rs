@@ -347,8 +347,10 @@ impl<M: Machine> Shell<M> {
             }
             Some(Effect::ShutDown) => {
                 self.saved.keep(&self.session.save(), true);
+                if !self.keeper.finish(Duration::from_secs(5)) {
+                    self.tell(NOT_SAVED);
+                }
                 self.speaker.wait(Duration::from_secs(5));
-                self.keeper.finish(Duration::from_secs(5));
                 return ControlFlow::Break(());
             }
         }

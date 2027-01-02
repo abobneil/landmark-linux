@@ -1335,6 +1335,31 @@ fn says_if_the_settings_were_not_saved() {
     rig.hears("Your settings could not be saved.");
 }
 
+#[test]
+fn says_before_it_shuts_down_if_the_settings_were_not_saved() {
+    for works in [true, false] {
+        let folder = TempFolder::new();
+        if !works {
+            std::fs::create_dir(folder.join("settings")).unwrap();
+        }
+        let mut rig = Rig::start(&folder, Device::Playing, true);
+        press_all(&mut rig, &[INSERT, CONTROL, UP]);
+        // The shell never gets to know what the writer says.
+        for code in [END, ENTER, DOWN] {
+            rig.press(code);
+        }
+        let end = rig.shell.take(Event::Key {
+            code: ENTER,
+            down: true,
+        });
+        assert_eq!(end, ControlFlow::Break(()));
+        let heard = rig.sound.heard();
+        let words = if works { "Shutting down" } else { NOT_SAVED };
+        assert!(heard.ends_with(words), "{heard}");
+        assert!(heard.contains("Shutting down"));
+    }
+}
+
 // What the person must get.
 
 const NOT_SAVED: &str = "Your settings could not be saved.";

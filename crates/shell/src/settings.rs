@@ -254,7 +254,7 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
 pub struct Keeper {
     folder: Option<PathBuf>,
     on_result: Option<Box<dyn FnMut(bool) + Send>>,
-    writer: Option<(Sender<String>, JoinHandle<()>)>,
+    writer: Option<(Sender<String>, JoinHandle<bool>)>,
 }
 
 impl Keeper {
@@ -284,20 +284,24 @@ impl Keeper {
         }
     }
 
-    /// Waits until everything is on the disk. Nothing can be saved after that.
-    pub fn finish(&mut self, at_most: Duration) {
+    /// Waits until everything is on the disk. Answers whether it is there.
+    /// Nothing can be saved after that.
+    pub fn finish(&mut self, at_most: Duration) -> bool {
         let Some((sender, writer)) = self.writer.take() else {
-            return;
+            return true;
         };
         drop(sender);
         let deadline = Instant::now() + at_most;
         while !writer.is_finished() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));
         }
+        writer.is_finished() && writer.join().unwrap_or(false)
     }
 }
 
-fn write_all(folder: &Path, texts: &Receiver<String>, mut on_result: impl FnMut(bool)) {
+/// Answers whether the last text was written.
+fn write_all(folder: &Path, texts: &Receiver<String>, mut on_result: impl FnMut(bool)) -> bool {
+    let mut worked = true;
     while let Ok(mut text) = texts.recv() {
         // Only the newest counts, if several came while the disk was busy.
         while let Ok(newer) = texts.try_recv() {
@@ -307,8 +311,10 @@ fn write_all(folder: &Path, texts: &Receiver<String>, mut on_result: impl FnMut(
         if let Err(error) = &result {
             eprintln!("cannot save the settings: {error}");
         }
-        on_result(result.is_ok());
+        worked = result.is_ok();
+        on_result(worked);
     }
+    worked
 }
 
 fn write(folder: &Path, text: &str) -> io::Result<()> {
@@ -333,7 +339,7 @@ mod tests {
     fn save(folder: &Path, settings: &Settings) {
         let mut keeper = Keeper::new(Some(folder), |worked| assert!(worked));
         keeper.save(settings);
-        keeper.finish(SOON);
+        assert!(keeper.finish(SOON));
     }
 
     #[test]
@@ -433,7 +439,7 @@ mod tests {
             settings.rate = rate;
             keeper.save(&settings);
         }
-        keeper.finish(SOON);
+        assert!(keeper.finish(SOON));
         assert_eq!(Settings::load(Some(&folder)).rate, RATE.highest);
     }
 
@@ -447,7 +453,7 @@ mod tests {
             count.fetch_add(1, Ordering::SeqCst);
         });
         keeper.save(&Settings::default());
-        keeper.finish(SOON);
+        assert!(!keeper.finish(SOON));
         assert_eq!(failures.load(Ordering::SeqCst), 1);
     }
 }
