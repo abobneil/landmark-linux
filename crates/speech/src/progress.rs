@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 /// anyone may look at any time.
 #[derive(Debug, Default)]
 pub struct Progress {
+    /// One more than where the word begins. 0 is before the first one.
     reached: AtomicUsize,
     end: AtomicU8,
 }
@@ -19,7 +20,12 @@ impl Progress {
     /// bytes of the text. It never goes back. With a voice that does not tell
     /// its words apart it stays at the start.
     pub fn reached(&self) -> usize {
-        self.reached.load(Ordering::Acquire)
+        self.reached.load(Ordering::Acquire).saturating_sub(1)
+    }
+
+    /// Whether anything of it was heard.
+    pub fn has_begun(&self) -> bool {
+        self.reached.load(Ordering::Acquire) > 0
     }
 
     /// Whether nothing more will be heard of it: it ended, was stopped or lost.
@@ -59,7 +65,7 @@ impl Ahead {
         while let Some((given, word)) = self.0.front()
             && *given < played
         {
-            progress.reached.fetch_max(*word, Ordering::Release);
+            progress.reached.fetch_max(*word + 1, Ordering::Release);
             self.0.pop_front();
         }
     }
