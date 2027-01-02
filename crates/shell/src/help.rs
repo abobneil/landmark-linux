@@ -219,12 +219,16 @@ impl App for Guide {
                 ),
             ],
             "If you hear nothing" => vec![
-                "If you have just changed a setting, wait 10 seconds without a key. \
-                 The old value comes back by itself."
+                "Wait 10 seconds without a key. If you were changing the speech rate, \
+                 the speech volume, the pitch or the sound device in Settings, \
+                 and did not keep the new value, the old one comes back by itself."
                     .into(),
                 format!(
-                    "Press {}. This brings back the speech from before your last change. \
+                    "A value that you kept stays, and so does a change with {} or {}. \
+                     Press {} to bring back the speech from before your last change. \
                      Press it again for the speech that Headland came with.",
+                    key(Action::Faster),
+                    key(Action::Slower),
                     key(Action::RestoreSpeech)
                 ),
                 "Check that your headphones, or the screen that plays the sound, \

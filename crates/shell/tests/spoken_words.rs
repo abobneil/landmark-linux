@@ -778,13 +778,15 @@ fn short_guides_name_the_keys_of_the_table() {
         .press("down", "If you hear nothing, 3 of 3")
         .press(
             "enter",
-            "If you hear nothing. If you have just changed a setting, wait 10 seconds without a \
-             key. The old value comes back by itself.",
+            "If you hear nothing. Wait 10 seconds without a key. If you were changing the speech \
+             rate, the speech volume, the pitch or the sound device in Settings, and did not keep \
+             the new value, the old one comes back by itself.",
         )
         .press(
             "down",
-            "Press Command Control R. This brings back the speech from before your last change. \
-             Press it again for the speech that Headland came with.",
+            "A value that you kept stays, and so does a change with Command Control Up or Command \
+             Control Down. Press Command Control R to bring back the speech from before your last \
+             change. Press it again for the speech that Headland came with.",
         )
         .press(
             "down",
