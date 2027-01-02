@@ -12,6 +12,17 @@ CLOCK = r"""while read -r _; do
   { read -r _; read -r _; read -r _ _ now _; } < /proc/timer_list; echo "$now"
 done"""
 
+# Prints whether the built-in panel has power, how bright it is, and whether there is a picture and a
+# caption in the memory that the screens show. Only the edge of a caption has that gray.
+SCREEN = r"""import glob
+read = lambda path: open(path).read().strip()
+kinds = ("eDP", "LVDS", "DSI")
+panels = [read(path) for path in glob.glob("/sys/class/drm/card*-*/enabled") if path.split("-")[1] in kinds]
+light = [int(read(path)) for path in glob.glob("/sys/class/backlight/*/actual_brightness")]
+memory = open("/dev/fb0", "rb").read()
+print(len(panels), int("enabled" in panels), max(light, default=-1), int(any(memory)), int(bytes([144] * 3) in memory))
+"""
+
 
 class Target:
     def __init__(self, settings, folder):
@@ -43,6 +54,19 @@ class Target:
         found = self.root(f"systemctl start {self.service}; tr '\\0' '\\n' < /proc/$(systemctl show -P MainPID "
                           f"{self.service})/environ | sed -n 's/^HEADLAND_AUDIO_DEVICE=//p'").decode().strip()
         return found or "default"
+
+    def screen_problem(self, wanted):
+        """What is wrong if the screen should be `wanted`, or "". The pictures are not compared."""
+        panels, power, light, picture, caption = map(int, self.root("python3 -", data=SCREEN.encode()).split())
+        if not panels:
+            raise RigError("the laptop has no built-in panel that could be checked")
+        if "caption" in wanted:
+            return "" if caption == (wanted == "a caption") else f"{wanted} was expected on the screen"
+        if wanted == "the screen on":
+            return "" if power and light and picture else "the screen is off or black"
+        found = [what for what, there in (("the panel has power", power), ("the panel is lit", light > 0),
+                                          ("the picture is still there to be read", picture)) if there]
+        return " and ".join(found)
 
     def version(self):
         """The checksum of the installed shell, so that no result mixes two versions of it."""

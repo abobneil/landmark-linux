@@ -1,0 +1,19 @@
+Test: A text console can be seen while Headland's screen is off
+
+restart Headland
+expect a sound within 3 seconds
+expect "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press Insert+Ctrl+Escape
+expect a sound
+expect "Screen off" within 2 seconds
+expect the screen off
+press Ctrl+Alt+F2
+expect "Text console 2. It does not speak. Press Control Alt F1 to come back." within 2 seconds
+expect the screen on
+press Ctrl+Alt+F1 at the text console
+expect "Launcher, list. Notes, 1 of 4. Screen off."
+expect the screen off
+press Insert+Ctrl+Escape
+expect a sound
+expect "Screen on" within 2 seconds
+expect the screen on

@@ -40,6 +40,7 @@ class Group:
     until: float = float("inf")  # when the next action began
     utterances: list = field(default_factory=list)
     keys: list = field(default_factory=list)
+    screen_problems: list = field(default_factory=list)  # (line, text)
 
 
 @dataclass
@@ -257,6 +258,9 @@ class Runner:
                 time.sleep(max(0.0, begun + moment - time.monotonic()))
                 return True
         time.sleep(quiet)
+        for step in group.expected:
+            if step.kind == "screen" and (problem := self.target.screen_problem(step.text)):
+                group.screen_problems.append((step.line, problem))
         return len(said()) == len(wanted)
 
     def _into_sound(self, recorder, since, limit):
@@ -289,11 +293,12 @@ class Runner:
         good = []
         for group in reached:
             if group.action.kind == "press":
-                wanted, traced = traced_names(group.action.text), [name for _, name in group.keys]
+                wanted = [] if group.action.elsewhere else traced_names(group.action.text)
+                traced = [name for _, name in group.keys]
                 if traced != wanted:
                     fail(group.action.line, f"{group.action.text} was pressed: the trace should say {quote(wanted)}, "
                                             f"it says {quote(traced) or 'nothing'}")
-            problems = word_problems(group)
+            problems = word_problems(group) + group.screen_problems
             for line, text in problems:
                 fail(line, text)
             if problems or result.failures:
@@ -372,6 +377,12 @@ class Runner:
                         explained.append((a, b))
                     previous_end = b
                     late = moment_of(a) - group.at
+                    if step.key_limit:
+                        problem, summary = judge_press(late, self.bench, 0)
+                        result.notes.append(summary)
+                        if problem:
+                            fail(step.line, problem)
+                        continue
                     result.notes.append(f"first sound after {late:.2f} s")
                     if late > limit:
                         fail(step.line, f"too slow: the sound came after {late:.2f} s, the limit is {limit:.2f} s")
@@ -416,7 +427,7 @@ class Runner:
                     result.notes.append(summary)
                     if problem:
                         fail(step.line, f'"{item.text}": {problem}')
-                elif first_sound and group.action.kind == "press" and match.alone:
+                elif first_sound and group.keys and match.alone:
                     result.delays.append(delay)
                     result.key_delays.append(group.keys[-1][0] - group.at)
                     result.trace_delays.append(started - group.keys[-1][0])

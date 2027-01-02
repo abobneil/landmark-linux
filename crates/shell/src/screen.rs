@@ -186,6 +186,7 @@ impl State {
                 self.changed = changed;
                 return;
             }
+            self.changed = false;
             let same_screens = old.plugged_in == reasons.plugged_in;
             if same_screens && reasons.others_too && off.others().is_ok() {
                 *old = reasons;
