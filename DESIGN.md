@@ -41,13 +41,32 @@ The first release takes input from the keyboard only. Using Headland by voice co
 
 The first time Headland starts, it asks how the owner wants to use it, before anything else has to be learned. Nobody should have to search through Settings to get a computer that suits them.
 
-- Every question is spoken, and every answer can be heard before it is chosen. The voice and its speed come first, because all other questions depend on them.
-- It then asks only about settings that change how the whole computer behaves, such as the sound device, how much is read while typing, whether the screen starts on or off, what the volume keys change and what media does while Headland speaks.
-- Each question has a recommended answer that one key accepts. A question can be skipped, and so can all the rest.
-- The commands that help anywhere are practised on the way: stopping the speech, "where am I" and "what can I do here".
-- Nothing is final. Every answer is an ordinary setting, and the setup can be started again from Settings.
+**Two parts.** Installing needs a sighted helper once. The helper may also enter the Wi-Fi network and the time zone. Then the computer turns itself off, and the next start belongs to the owner and needs no sight. Voice, behaviour, PIN, fingerprint, remote help and the AI assistant never appear in the helper's part.
 
-Once Headland supports more than one user, each account has settings of its own. The same setup then runs the first time a new user signs in, and it changes nothing for the others.
+**Before the first question,** Headland makes sure that it is heard. It plays three rising tones and asks for Enter. Without an answer it repeats the question more slowly, in another voice and a little louder up to a safe limit, and tries every sound output in turn. If nobody answers, it never chooses for the owner. After 30 minutes it says that it is turning off, and turns off.
+
+**The way through** is the same for everybody and should take about five minutes.
+
+- Every question is a list. Up and Down play the answers, Enter takes the one heard last, and Escape goes back one question. The recommended answer comes first, and the last one skips the rest.
+- A question that changes nothing is not asked, and a question appears only once Headland can do what it asks about.
+- The order is voice, speed and volume, then a short practice, then how Headland behaves, then Wi-Fi and time zone, and the PIN last.
+- At most four voices are compared, with the same sentences. The speed is changed while Headland reads, and each voice remembers its own.
+- How Headland behaves covers only settings that change the whole computer, such as how much is read while typing, whether the screen starts on or off, what the volume keys change and what media does while Headland speaks.
+- Five commands are practised: stopping the speech, "where am I", "what can I do here", repeating the last words and undoing changes to the speech. If another key is pressed, Headland names it and says where the right one is. After three tries it offers to go on.
+
+**Skipping the rest stops at the PIN.** The owner can go on without one, but only after hearing what that means.
+
+**The emergency code.** The disk is always encrypted. If the security chip ever refuses to unlock it, an emergency code does. Headland writes the code to a USB stick, which then only has to be plugged in. It says to keep the stick away from the computer, because both together open the disk. Until there is such a stick, it reminds the owner once a week.
+
+**Nothing is final.** Every answer is kept at once, so after a break the setup goes on at the same question. At the end the owner is in the list of programs. The setup can be started again from Settings, as a whole or in parts, and an old answer stays until a new one is chosen.
+
+Headland speaks about itself without "I". The first words are: "Hello. This is Headland. If you hear these words, press Enter. That is the large key at the right edge of the letters."
+
+### With more than one person, later
+
+- Only the owner adds an account and gives it a name. The new person goes through the setup at their first sign-in and chooses everything else. It changes nothing for the others. The owner can remove an account but cannot open what is in it.
+- The sign-in screen asks "Who is there?" in one calm voice, and then speaks each name in that person's own voice and speed.
+- How Headland speaks and behaves, the sound output, trusted helpers and the AI assistant belong to each person. Accounts, updates, the time zone, and the volume and screen before signing in belong to the computer, and only the owner changes them. Anyone may join a new Wi-Fi network.
 
 ## Playing sound and video
 
@@ -154,7 +173,7 @@ Nothing requires two keys at once: every key combination also has a way that nee
 ### Signing in
 
 - The disk is encrypted and is unlocked by the computer's security chip.
-- The owner signs in with a fingerprint or a short PIN. The sign-in screen speaks. Typing a PIN gives a sound for each key without saying the digit, and spoken digits can be turned on.
+- The owner signs in with a fingerprint or a short PIN, unless they decided during the setup to go without one. The sign-in screen speaks. Typing a PIN gives a sound for each key without saying the digit, and spoken digits can be turned on.
 - Wrong attempts are limited by the security chip.
 
 ### Updates
@@ -225,6 +244,7 @@ The notes app is the first place to try it, once it works well from the keyboard
 - Which computer is the first on the supported list.
 - How early braille must be proven.
 - How someone who can use no switch and has no second device gives serious approvals.
+- What happens when somebody forgets their PIN, and what becomes of a person's files when their account is removed.
 
 ## Before any public release
 
