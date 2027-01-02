@@ -587,6 +587,22 @@ fn other_screens_go_off_once_they_play_no_sound() {
 }
 
 #[test]
+fn a_moment_without_sound_is_counted_anew_each_time_the_screen_goes_off() {
+    let mut steps = Steps::new();
+    for _ in 0..2 {
+        steps.fake.get().sound_is_elsewhere = false;
+        steps.ask(false);
+        steps.after(1000);
+        steps.fake.get().sound_is_elsewhere = true;
+        steps.after(0);
+        let off = steps.worker.off.as_ref();
+        assert!(off.is_some_and(|(_, why)| !why.others_too));
+        steps.ask(true);
+        steps.after(0);
+    }
+}
+
+#[test]
 fn a_display_that_hangs_gets_no_queue() {
     let screen = Screen(Arc::default());
     let progress = Arc::<Progress>::default();

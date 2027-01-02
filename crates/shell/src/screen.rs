@@ -330,7 +330,7 @@ impl<D: Display> Worker<D> {
     /// The kernel does it each time the last one lets go of the screens.
     fn light_again(&mut self) {
         if self.off.take().is_some() {
-            self.tries = TRIES;
+            (self.tries, self.differs_since) = (TRIES, None);
         }
     }
 
