@@ -223,12 +223,17 @@ impl Caption<'_> {
         if on_edge {
             return;
         }
-        line[self.left + self.edge..self.right - self.edge].fill(Color::Dark);
+        // On an extremely narrow screen there is only the edge.
+        let right = self.right.saturating_sub(self.edge);
+        let Some(inside) = line.get_mut(self.left + self.edge..right) else {
+            return;
+        };
+        inside.fill(Color::Dark);
         if let Some((row, letter_line)) = self.text.at(y)
             && let Some(text) = self.lines.get(row)
         {
-            let line = &mut line[..self.right - self.edge];
-            self.text.draw(text, letter_line, Color::White, line);
+            self.text
+                .draw(text, letter_line, Color::White, &mut line[..right]);
         }
     }
 }
@@ -318,9 +323,11 @@ mod tests {
     #[test]
     fn no_size_and_no_caption_is_too_much() {
         let long = vec!["W".repeat(500); 50];
-        for (width, height) in [(0, 0), (1, 1), (16, 32), (100, 20), (20, 400)] {
+        let tiny = (0..70).flat_map(|width| (0..140).step_by(7).map(move |height| (width, height)));
+        for (width, height) in tiny.chain([(100, 20), (20, 400)]) {
             dots(width, height, &[]);
             dots(width, height, &long);
+            dots(width, height, &["Notes".into()]);
             Layout::new(width, height).caption_columns();
         }
     }

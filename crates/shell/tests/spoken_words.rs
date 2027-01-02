@@ -978,7 +978,9 @@ fn screen_off_and_on() {
         person.session.screen_turned(true, false),
         "The screen could not be turned on."
     );
-    person.press("insert+tab", "Launcher, list. Notes, 1 of 4. Screen off.");
+    // Whether it is off is not clear until the next answer.
+    person.press("insert+tab", "Launcher, list. Notes, 1 of 4.");
+    assert_eq!(person.session.screen_turned(false, true), "Screen off");
     turn(&mut person, true);
     assert_eq!(person.session.screen_turned(true, true), "Screen on");
 
@@ -993,7 +995,21 @@ fn screen_off_and_on() {
         person.session.screen_turned(false, false),
         "The screen could not be turned off."
     );
+    person.press(
+        "insert+tab",
+        "Launcher, list. Notes, 1 of 4. The screen could not be turned off.",
+    );
+    // It can still get there by itself.
+    assert_eq!(person.session.screen_turned(false, true), "Screen off");
+    person.press("insert+tab", "Launcher, list. Notes, 1 of 4. Screen off.");
+    // The other consoles are always shown.
+    person.react("control+alt+f2");
     person.press("insert+tab", "Launcher, list. Notes, 1 of 4.");
+    person.session.screen_turned(false, true);
+    person.session.came_back();
+    person.press("insert+tab", "Launcher, list. Notes, 1 of 4.");
+    person.session.screen_turned(false, false);
+    turn(&mut person, true);
 }
 
 #[test]

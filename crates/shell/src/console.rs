@@ -9,19 +9,19 @@ use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::sync::mpsc::Sender;
 use std::thread;
-use std::time::{Duration, Instant};
 
 use headland_shell::captions::Caption;
 use headland_shell::picture::Picture;
 use headland_shell::shell::{Event, Machine};
 
-use crate::display::check;
+use crate::display::{Computer, check};
 use crate::screen::Screen;
 
 // From linux/kd.h and linux/vt.h.
 const KDSKBMODE: libc::c_ulong = 0x4B45;
 const K_MEDIUMRAW: libc::c_ulong = 2;
 const VT_ACTIVATE: libc::c_ulong = 0x5606;
+const VT_GETSTATE: libc::c_ulong = 0x5603;
 
 /// No cursor, no text, and the kernel does not turn screens off by itself after
 /// a while.
@@ -29,9 +29,6 @@ const EMPTY: &[u8] = b"\x1b[?25l\x1b[9;0]\x1b[H\x1b[2J";
 
 /// The kernel writes the name of the console in front here, such as "tty1".
 const FRONT: &str = "/sys/class/tty/tty0/active";
-
-/// How long the kernel gets to bring another console to the front.
-const SWITCH_TIME: Duration = Duration::from_secs(1);
 
 /// The console on standard input, and the screen behind it.
 pub struct Console {
@@ -76,7 +73,7 @@ impl Console {
         Ok(Self {
             number,
             in_front,
-            screen: Screen::start(screen_on, in_front, events),
+            screen: Screen::start(Computer, screen_on, in_front, events),
         })
     }
 
@@ -103,29 +100,19 @@ impl Machine for Console {
         self.screen.in_front(yes);
     }
 
-    fn show_console(&mut self, number: u8) -> Result<(), String> {
-        let switch = || -> io::Result<()> {
+    fn show_console(&mut self, number: u8) {
+        // The kernel may take long, and the keys must not wait for it.
+        let switch = move || {
             let wanted = libc::c_ulong::from(number);
             // SAFETY: a valid file descriptor and a plain number.
-            check(unsafe { libc::ioctl(libc::STDIN_FILENO, VT_ACTIVATE, wanted) })?;
-            // That was only the request.
-            let mut front = File::open(FRONT)?;
-            let deadline = Instant::now() + SWITCH_TIME;
-            while front_console(&mut front)? != number {
-                if Instant::now() > deadline {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                thread::sleep(Duration::from_millis(5));
+            let asked = unsafe { libc::ioctl(libc::STDIN_FILENO, VT_ACTIVATE, wanted) };
+            if let Err(problem) = check(asked) {
+                eprintln!("cannot show console {number}: {problem}");
             }
-            Ok(())
         };
-        // Nothing may be drawn over the other console, not even the rest of a
-        // picture that is being drawn now.
-        self.screen.hold();
-        switch().map_err(|error| {
-            self.screen.in_front(true);
-            error.to_string()
-        })
+        if let Err(problem) = thread::Builder::new().spawn(switch) {
+            eprintln!("cannot show console {number}: {problem}");
+        }
     }
 }
 
@@ -190,6 +177,16 @@ fn poll_for(fd: RawFd, events: libc::c_short) -> libc::pollfd {
         events,
         revents: 0,
     }
+}
+
+/// Returns once the kernel is done with bringing a console to the front.
+pub fn wait_for_switch() {
+    // struct vt_stat: the console in front, a signal and the consoles in use.
+    let mut state = [0_u16; 3];
+    // The kernel holds a lock through the whole switch and needs it for this.
+    // SAFETY: a struct of the right size that lives long enough. Without a
+    // console it fails, and then there is nothing to wait for.
+    unsafe { libc::ioctl(libc::STDIN_FILENO, VT_GETSTATE, &mut state) };
 }
 
 /// The number of the console in front.

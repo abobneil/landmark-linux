@@ -28,9 +28,11 @@ pub struct Session {
     last_words: String,
     /// The text console the shell itself is on.
     own_console: u8,
-    screen_on: bool,
     /// What the person last asked for. It takes a moment until it is so.
     screen_wanted: bool,
+    /// What to say about the screen to somebody who asks where they are.
+    /// Nothing if it is on, and nothing while it is not clear.
+    screen: Option<&'static str>,
     captions: bool,
 }
 
@@ -85,18 +87,25 @@ impl Session {
             last_action: None,
             last_words: String::new(),
             own_console,
-            screen_on: true,
             screen_wanted: true,
+            screen: None,
             captions: false,
         }
     }
 
     pub fn screen_starts(&mut self, on: bool) {
-        (self.screen_on, self.screen_wanted) = (on, on);
+        self.screen_wanted = on;
     }
 
-    pub fn is_screen_on(&self) -> bool {
-        self.screen_on
+    /// What has to come back after a failure. It may not be so yet.
+    pub fn is_screen_wanted(&self) -> bool {
+        self.screen_wanted
+    }
+
+    /// Another console could be seen until now, so the screen has yet to go off
+    /// again. `screen_turned` comes once it did.
+    pub fn came_back(&mut self) {
+        self.screen = None;
     }
 
     /// Whether the words being spoken are shown to a sighted person.
@@ -208,16 +217,18 @@ impl Session {
 
     /// The screen was to be turned on or off, and that did or did not work.
     pub fn screen_turned(&mut self, on: bool, worked: bool) -> &'static str {
-        self.screen_on = on == worked;
         if !worked {
-            self.screen_wanted = !on;
+            // Also if it did not go on: then it goes off again, all of it.
+            self.screen_wanted = false;
         }
-        match (on, worked) {
-            (true, true) => "Screen on",
-            (false, true) => "Screen off",
-            (true, false) => SCREEN_NOT_ON,
-            (false, false) => SCREEN_NOT_OFF,
-        }
+        let (words, later) = match (on, worked) {
+            (true, true) => ("Screen on", None),
+            (false, true) => ("Screen off", Some("Screen off")),
+            (true, false) => (SCREEN_NOT_ON, None),
+            (false, false) => (SCREEN_NOT_OFF, Some(SCREEN_NOT_OFF)),
+        };
+        self.screen = later;
+        words
     }
 
     pub fn press(&mut self, press: &Press) -> Reaction {
@@ -286,8 +297,8 @@ impl Session {
         if self.learning {
             words = spoken::sentences(&[&words, "Keyboard help is on"]);
         }
-        if !self.screen_on {
-            words = spoken::sentences(&[&words, "Screen off"]);
+        if let Some(screen) = self.screen {
+            words = spoken::sentences(&[&words, screen]);
         }
         if self.asking {
             words = spoken::sentences(&[&words, QUESTION]);
@@ -356,6 +367,7 @@ impl Session {
             Action::RestoreSpeech => self.change_preferences().restore_speech(),
             Action::Screen => {
                 self.screen_wanted = !self.screen_wanted;
+                self.screen = None;
                 return Reaction {
                     say: None,
                     effect: Some(Effect::Screen(self.screen_wanted)),
@@ -471,6 +483,8 @@ impl Session {
         if number == self.own_console {
             return Reaction::say(self.where_am_i());
         }
+        // The other console will be seen.
+        self.screen = None;
         Reaction {
             say: None,
             effect: Some(Effect::Console(number)),

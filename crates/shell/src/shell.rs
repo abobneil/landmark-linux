@@ -20,6 +20,9 @@ use crate::spoken;
 /// So long without a key, and a change that may have taken speech away ends.
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// How long another text console has to come to the front.
+const SWITCH_TIME: Duration = Duration::from_secs(1);
+
 /// The parts of the computer the shell acts on, apart from sound.
 pub trait Machine {
     /// Without a caption only the picture is shown.
@@ -32,8 +35,9 @@ pub trait Machine {
     /// they show can be seen even if the shell's screen is off.
     fn in_front(&mut self, yes: bool);
 
-    /// Brings another text console to the front. Returns once it is there.
-    fn show_console(&mut self, number: u8) -> Result<(), String>;
+    /// Brings another text console to the front. Returns at once. `Event::Left`
+    /// comes when the console is there.
+    fn show_console(&mut self, number: u8);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -67,6 +71,8 @@ pub struct Shell<M> {
     saved: Saved,
     /// Whether another console is in front. Keys are then not for the shell.
     away: bool,
+    /// The console the person asked for, and until when it has to be there.
+    going_to: Option<(u8, Instant)>,
     keeper: Keeper,
     /// What was given to the keeper last.
     kept: Settings,
@@ -131,6 +137,7 @@ impl<M: Machine> Shell<M> {
             machine,
             saved,
             away: !in_front,
+            going_to: None,
             keeper,
             kept,
             device,
@@ -181,6 +188,11 @@ impl<M: Machine> Shell<M> {
         if self.was_heard() {
             self.saved.voice_works();
         }
+        if let Some((number, _)) = self.going_to.take_if(|(_, until)| now >= *until) {
+            self.machine.in_front(true);
+            let words = self.session.stayed(number);
+            self.say(&words);
+        }
         if now.saturating_duration_since(self.last_key) > PATIENCE
             && self.session.preferences().is_risky()
         {
@@ -197,17 +209,31 @@ impl<M: Machine> Shell<M> {
             // Typed before the switch, or meant for the other console.
             Event::Key { .. } if self.away => {}
             Event::Key { code, down } => return self.key(code, down),
-            Event::Left => self.leave(),
-            Event::Returned if !self.away => {}
+            Event::Left => {
+                self.away = true;
+                self.machine.in_front(false);
+                // The keys are let go at the other console.
+                self.keyboard.release_all();
+                self.session.forget_change();
+                self.follow_preferences();
+                if let Some((number, _)) = self.going_to.take() {
+                    let words = self.session.went_to_console(number);
+                    self.say(&words);
+                }
+            }
+            // After a very short stay at another console, this is all that comes.
+            Event::Returned if !self.away && self.going_to.is_none() => {}
             Event::Returned => {
                 self.away = false;
+                self.going_to = None;
+                self.session.came_back();
                 self.machine.in_front(true);
                 self.stop_speech();
                 self.greet();
             }
             Event::ScreenTurned { on, worked } => {
                 let words = self.session.screen_turned(on, worked);
-                self.saved.keep_screen(self.session.is_screen_on());
+                self.saved.keep_screen(self.session.is_screen_wanted());
                 self.messages.remove(SCREEN_NOT_ON);
                 self.messages.remove(SCREEN_NOT_OFF);
                 if worked {
@@ -292,21 +318,17 @@ impl<M: Machine> Shell<M> {
         match reaction.effect {
             None | Some(Effect::Pause) => self.keep_position(),
             Some(Effect::Screen(on)) => {
+                // First, so that it also counts if the shell ends here.
+                self.saved.keep_screen(on);
                 self.speaker.sound_working();
                 self.machine.turn_screen(on);
             }
             Some(Effect::Console(number)) => {
-                let words = match self.machine.show_console(number) {
-                    Ok(()) => {
-                        self.leave();
-                        self.session.went_to_console(number)
-                    }
-                    Err(problem) => {
-                        eprintln!("cannot show console {number}: {problem}");
-                        self.session.stayed(number)
-                    }
-                };
-                self.say(&words);
+                self.speaker.sound_working();
+                // Before the switch: nothing may be drawn over the other console.
+                self.machine.in_front(false);
+                self.machine.show_console(number);
+                self.going_to = Some((number, Instant::now() + SWITCH_TIME));
             }
             Some(Effect::ShutDown) => {
                 self.saved.keep(&self.session.save(), true);
@@ -336,15 +358,6 @@ impl<M: Machine> Shell<M> {
             self.kept = preferences.kept().clone();
             self.keeper.save(&self.kept);
         }
-    }
-
-    fn leave(&mut self) {
-        self.away = true;
-        self.machine.in_front(false);
-        // The keys are let go at the other console.
-        self.keyboard.release_all();
-        self.session.forget_change();
-        self.follow_preferences();
     }
 
     fn stop_speech(&mut self) {
