@@ -922,6 +922,21 @@ fn trying_a_volume() -> Person {
 }
 
 #[test]
+fn speech_can_be_restored_in_keyboard_help() {
+    let mut person = trying_a_volume();
+    person
+        .press("insert+1", LEARN)
+        .press("down", "Down. Not used here. In a list: Next item.");
+    let words = "Command Control R. Undo speech changes. Speech restored.";
+    assert_eq!(person.react("insert+control+r").say.as_deref(), Some(words));
+    assert_eq!(person.session.manner().volume, 50);
+    person
+        .press("down", "Down. Next item.")
+        .press("insert+1", "Keyboard help off")
+        .press("insert+x", "Keyboard help off");
+}
+
+#[test]
 fn a_change_that_ended_in_help_cannot_be_kept() {
     for (row, name) in ["Lower", "Higher", "Keep", "Go back"].iter().enumerate() {
         let mut person = trying_a_volume();

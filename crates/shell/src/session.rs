@@ -248,7 +248,9 @@ impl Session {
         reaction
     }
 
-    /// Says what a key does, without doing it.
+    /// Says what a key does, without doing it. Only the key that brings speech
+    /// back does its work: a person who cannot hear does not know that they are
+    /// in keyboard help.
     fn learn(&mut self, press: &Press) -> String {
         const OFF: &str = "Keyboard help off";
         let action = commands::find(press, self.scope()).map(|(_, action)| action);
@@ -260,6 +262,10 @@ impl Session {
             return OFF.into();
         }
         let words = commands::describe(press, self.scope());
+        if action == Some(Action::RestoreSpeech) {
+            let restored = self.change_preferences().restore_speech();
+            return spoken::sentences(&[&words, &restored]);
+        }
         if is_escape {
             return spoken::sentences(&[&words, "Press it again to leave keyboard help"]);
         }

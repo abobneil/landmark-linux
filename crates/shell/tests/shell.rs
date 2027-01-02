@@ -23,6 +23,7 @@ const USUAL: &str = FakeSound::USUAL;
 const OTHER: &str = FakeSound::OTHER;
 
 const ESCAPE: u16 = 1;
+const ONE: u16 = 2;
 const ENTER: u16 = 28;
 const CONTROL: u16 = 29;
 const SHIFT: u16 = 42;
@@ -927,6 +928,29 @@ fn a_change_nobody_confirms_goes_away_by_itself() {
     rig.press(RIGHT);
     rig.after(60);
     rig.hears("Most");
+}
+
+#[test]
+fn a_change_goes_away_by_itself_in_help_too() {
+    const BACK: &str = "No key was pressed. Back to 50 percent.";
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.change_setting(1);
+    rig.press(LEFT);
+    // Keyboard help.
+    press_all(&mut rig, &[INSERT, ONE]);
+    rig.after(11);
+    rig.hears(BACK);
+    press_all(&mut rig, &[INSERT, ONE]);
+
+    rig.press(ENTER);
+    rig.press(LEFT);
+    rig.hears("45 percent");
+    rig.press(F1);
+    rig.press(F1);
+    rig.hears("Help. Find a command, 1 of 5.");
+    rig.after(11);
+    rig.hears(BACK);
 }
 
 #[test]
