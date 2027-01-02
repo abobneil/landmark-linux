@@ -380,6 +380,16 @@ fn another_sound_device_has_to_be_heard() {
     assert!(person.session.preferences().is_device_known());
     let kept = person.session.preferences().kept().clone();
     assert_eq!(kept.sound_device.as_deref(), Some(OTHER));
+
+    // The one that is kept and the one that was heard last stay in reach.
+    let missing = FakeSound::MISSING;
+    person.react("enter");
+    person.press("right", &format!("Jabra Link 380. {QUESTION}"));
+    let all = |person: &Person| person.session.preferences().devices();
+    assert_eq!(all(&person), [missing, OTHER, USUAL]);
+    person.react("escape");
+    person.press("insert+control+r", "Speech restored.");
+    assert_eq!(all(&person), [USUAL, OTHER]);
 }
 
 #[test]

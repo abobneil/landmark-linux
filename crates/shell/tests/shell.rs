@@ -1391,9 +1391,9 @@ fn a_message_that_came_without_sound_is_said_when_sound_returns() {
 
 #[test]
 fn that_the_screen_did_not_go_on_is_said_although_it_goes_off_again() {
-    let folder = TempFolder::new();
     let screen = |on, worked| Event::ScreenTurned { on, worked };
     for asks_again in [false, true] {
+        let folder = TempFolder::new();
         let mut rig = Rig::start(&folder, Device::Playing, true);
         rig.until("greeting", |rig| !rig.texts("finished").is_empty());
         rig.without_sound();
