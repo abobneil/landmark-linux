@@ -21,6 +21,9 @@ pub struct Saved {
     /// What is in the file, as far as known.
     last: Option<String>,
     complained: bool,
+    /// The sound device that the note names, while there is one.
+    device: Option<String>,
+    device_dropped: bool,
 }
 
 const SHUTTING_DOWN: &str = "shutting down\n";
@@ -32,7 +35,49 @@ impl Saved {
             path: folder.map(|folder| folder.join("position")),
             last: None,
             complained: false,
+            device: None,
+            device_dropped: false,
         }
+    }
+
+    /// Notes which device the shell is about to use. A call to a device can
+    /// hang, and then only a new start helps. The note must be there by then,
+    /// so that the new start does not do the same again.
+    pub fn begin_device(&mut self, name: &str) {
+        self.device = Some(name.into());
+        if let Some(path) = self.device_note() {
+            let _ = std::fs::write(path, name);
+        }
+    }
+
+    /// The device plays.
+    pub fn end_device(&mut self) {
+        if self.device.take().is_some()
+            && let Some(path) = self.device_note()
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Whether the last run ended while it waited for this device. If so, the
+    /// caller has to use another one.
+    pub fn did_hang(&mut self, device: &str) -> bool {
+        let note = self.device_note().and_then(|path| {
+            let note = std::fs::read_to_string(&path).ok();
+            let _ = std::fs::remove_file(path);
+            note
+        });
+        self.device_dropped = note.as_deref() == Some(device);
+        self.device_dropped
+    }
+
+    /// Whether `did_hang` said so.
+    pub fn is_device_dropped(&self) -> bool {
+        self.device_dropped
+    }
+
+    fn device_note(&self) -> Option<PathBuf> {
+        self.path.as_ref().map(|path| path.with_file_name("device"))
     }
 
     /// Reads the file and takes the position out of it until the next `keep`:

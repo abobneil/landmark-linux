@@ -1,20 +1,23 @@
 //! Where the person is, and what each key press does.
 
+use std::cell::{Ref, RefCell, RefMut};
+use std::rc::Rc;
+
+use headland_speech::Manner;
 use headland_structure::{App, Next, Place};
 
 use crate::commands::{self, Action, Hint, Input, Request, Scope};
 use crate::keys::{Press, character_name};
+use crate::launcher::{Launcher, Shared};
+use crate::preferences::{Preferences, QUESTION};
 use crate::spoken;
-
-/// Words a minute.
-const RATES: std::ops::RangeInclusive<u32> = 100..=450;
-const RATE_STEP: u32 = 25;
-const DEFAULT_RATE: u32 = 175;
 
 pub struct Session {
     /// The places the person came through. Never empty; the last is current.
     open: Vec<Open>,
-    rate: u32,
+    preferences: Shared,
+    /// Whether the next Enter says that the person hears the sound device.
+    asking: bool,
     last_words: String,
     /// The text console the shell itself is on.
     own_console: u8,
@@ -47,13 +50,18 @@ pub enum Effect {
 }
 
 impl Session {
-    pub fn new(first: Box<dyn App>, own_console: u8) -> Self {
+    /// Starts in the launcher.
+    pub fn new(preferences: Preferences, own_console: u8) -> Self {
+        let preferences: Shared = Rc::new(RefCell::new(preferences));
         Self {
             open: vec![Open {
-                app: first,
+                app: Box::new(Launcher {
+                    preferences: preferences.clone(),
+                }),
                 cursor: 0,
             }],
-            rate: DEFAULT_RATE,
+            preferences,
+            asking: false,
             last_words: String::new(),
             own_console,
             screen_on: true,
@@ -79,8 +87,23 @@ impl Session {
         self.captions = on;
     }
 
-    pub fn rate(&self) -> u32 {
-        self.rate
+    pub fn preferences(&self) -> Ref<'_, Preferences> {
+        self.preferences.borrow()
+    }
+
+    fn change_preferences(&self) -> RefMut<'_, Preferences> {
+        self.preferences.borrow_mut()
+    }
+
+    /// How words are spoken now.
+    pub fn manner(&self) -> Manner {
+        let preferences = self.preferences();
+        let settings = preferences.now();
+        Manner {
+            words_per_minute: settings.rate,
+            volume: settings.volume,
+            pitch: settings.pitch,
+        }
     }
 
     pub fn place(&self) -> Place {
@@ -92,28 +115,32 @@ impl Session {
     }
 
     fn scope(&self) -> Scope {
-        Scope::of(&self.place())
+        if self.preferences().is_trying() {
+            Scope::Value
+        } else {
+            Scope::of(&self.place())
+        }
     }
 
     /// The keys of this place.
     pub fn hints(&self) -> Vec<Hint> {
         let place = self.place();
         let enter = place.content.enter(self.cursor());
-        commands::hints(Scope::of(&place), enter, self.can_go_back())
+        commands::hints(self.scope(), enter, self.can_go_back())
     }
 
     fn can_go_back(&self) -> bool {
         self.open.len() > 1
     }
 
-    /// The first words after the computer starts.
+    /// The first words after the computer starts. With a sound device that the
+    /// person never confirmed, they ask for that.
     pub fn greeting(&mut self) -> String {
-        self.remember(format!("Headland. {}", self.arrival()))
-    }
-
-    /// The first words after the shell stopped unexpectedly and came back.
-    pub fn greeting_after_failure(&mut self) -> String {
-        self.remember(format!("Headland restarted. {}", self.arrival()))
+        let is_known = self.preferences().is_device_known();
+        self.asking = !is_known;
+        let question = if self.asking { QUESTION } else { "" };
+        let words = format!("Headland. {} {question}", self.arrival());
+        self.remember(words.trim_end().into())
     }
 
     /// The place alone, when the shell has something else to say first.
@@ -161,6 +188,11 @@ impl Session {
 
     pub fn press(&mut self, press: &Press) -> Reaction {
         let Some((_, action)) = commands::find(press, self.scope()) else {
+            // Somebody who tries to move on has to know what they are in.
+            if self.scope() == Scope::Value && commands::find(press, Scope::List).is_some() {
+                let words = self.preferences().still_trying();
+                return Reaction::say(self.remember(words));
+            }
             return Reaction::default();
         };
         self.perform(Request {
@@ -188,6 +220,17 @@ impl Session {
     }
 
     fn react(&mut self, action: Action) -> Reaction {
+        match action {
+            Action::Stop | Action::CommandKey | Action::Repeat => {}
+            _ if std::mem::take(&mut self.asking) && action == Action::Choose => {
+                self.change_preferences().device_was_heard();
+                return Reaction::say(self.arrival());
+            }
+            _ => {}
+        }
+        if !matches!(action, Action::Faster | Action::Slower | Action::CommandKey) {
+            self.change_preferences().rate_is_settled();
+        }
         let cursor = self.cursor();
         let last = self.place().content.len().saturating_sub(1);
         Reaction::say(match action {
@@ -208,8 +251,13 @@ impl Session {
             Action::WhatCanIDo => spoken::hints(&self.hints()),
             Action::Repeat if self.last_words.is_empty() => "Nothing to repeat".into(),
             Action::Repeat => self.last_words.clone(),
-            Action::Faster => self.change_rate(true),
-            Action::Slower => self.change_rate(false),
+            Action::Less => self.change_preferences().step(false),
+            Action::More => self.change_preferences().step(true),
+            Action::Keep => self.change_preferences().keep(),
+            Action::Cancel => self.change_preferences().cancel(),
+            Action::Faster => self.change_preferences().change_rate(true),
+            Action::Slower => self.change_preferences().change_rate(false),
+            Action::RestoreSpeech => self.change_preferences().restore_speech(),
             Action::Screen => {
                 self.screen_wanted = !self.screen_wanted;
                 return Reaction {
@@ -233,6 +281,7 @@ impl Session {
                 self.open.push(Open { app, cursor: 0 });
                 Reaction::say(self.arrival())
             }
+            Next::Change => Reaction::say(self.change_preferences().begin(id)),
             Next::Back => Reaction::say(self.go_back()),
             Next::ShutDown => Reaction {
                 say: Some("Shutting down".into()),
@@ -281,18 +330,28 @@ impl Session {
         }
     }
 
-    fn change_rate(&mut self, faster: bool) -> String {
-        let (wanted, limit) = if faster {
-            (self.rate + RATE_STEP, "Fastest")
-        } else {
-            (self.rate - RATE_STEP, "Slowest")
-        };
-        if RATES.contains(&wanted) {
-            self.rate = wanted;
-            format!("{wanted} words a minute")
-        } else {
-            format!("{limit}. {} words a minute.", self.rate)
-        }
+    /// Ends a change that the person may not be able to hear, and says so.
+    pub fn give_up_change(&mut self) -> String {
+        let back = self.change_preferences().cancel();
+        self.remember(spoken::sentences(&["No key was pressed", &back]))
+    }
+
+    /// The sound device that is being tried does not play.
+    pub fn device_failed(&mut self) -> String {
+        let back = self.change_preferences().cancel();
+        self.remember(spoken::sentences(&[
+            "That sound device does not play",
+            &back,
+        ]))
+    }
+
+    pub fn not_saved(&mut self) -> String {
+        self.remember("Your settings could not be saved".into())
+    }
+
+    /// The person went to another console in the middle of a change.
+    pub fn forget_change(&mut self) {
+        self.change_preferences().cancel();
     }
 
     fn arrival(&self) -> String {
@@ -326,27 +385,20 @@ impl Session {
         self.open.last_mut().expect("there is always a place")
     }
 
-    /// Where the person is, as text to come back to after a failure: the
-    /// speech rate, then the id chosen in each place, one a line.
+    /// Where the person is, as text to come back to after a failure: the id
+    /// chosen in each place, one a line.
     pub fn save(&self) -> String {
-        let mut saved = self.rate.to_string();
-        for open in &self.open {
-            saved.push('\n');
-            saved += open.app.place().content.id(open.cursor).unwrap_or_default();
-        }
-        saved
+        let id = |open: &Open| {
+            let content = open.app.place().content;
+            content.id(open.cursor).unwrap_or_default().to_string()
+        };
+        self.open.iter().map(id).collect::<Vec<_>>().join("\n")
     }
 
     /// Goes back to a saved position, as far as it still exists.
     pub fn restore(&mut self, saved: &str) {
         // Not lines(), which would drop an empty id at the end.
-        let mut lines = saved.split('\n');
-        if let Some(rate) = lines.next().and_then(|rate| rate.parse().ok())
-            && RATES.contains(&rate)
-        {
-            self.rate = rate;
-        }
-        let mut ids = lines.peekable();
+        let mut ids = saved.split('\n').peekable();
         while let Some(id) = ids.next() {
             let content = self.place().content;
             // In a form the person starts again at the safe first answer.

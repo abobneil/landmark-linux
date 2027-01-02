@@ -7,6 +7,7 @@ pub mod keys;
 pub mod launcher;
 pub mod letters;
 pub mod picture;
+pub mod preferences;
 pub mod saved;
 pub mod session;
 pub mod settings;

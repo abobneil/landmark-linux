@@ -90,7 +90,7 @@ impl TypingEcho {
     ];
 }
 
-const SWITCH: [(bool, &str); 2] = [(true, "on"), (false, "off")];
+pub const SWITCH: [(bool, &str); 2] = [(true, "on"), (false, "off")];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -102,6 +102,9 @@ pub struct Settings {
     /// The name of an ALSA device. Without one, the computer's own setting
     /// counts.
     pub sound_device: Option<String>,
+    /// The device on which the person last said that they hear the words. With
+    /// any other one the shell asks.
+    pub heard_device: Option<String>,
     /// Whether the screen is on when the computer starts.
     pub screen_at_startup: bool,
     /// Lines with names that this version does not know.
@@ -117,6 +120,7 @@ impl Default for Settings {
             punctuation: Punctuation::default(),
             typing_echo: TypingEcho::default(),
             sound_device: None,
+            heard_device: None,
             screen_at_startup: true,
             unknown: Vec::new(),
         }
@@ -176,6 +180,7 @@ impl Settings {
                     self.sound_device = Some(value.into());
                 }
             }
+            "heard_device" => self.heard_device = Some(value.into()),
             "screen_at_startup" => put(&mut self.screen_at_startup, find(&SWITCH, value)),
             _ if name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') && !name.is_empty() => {
                 self.unknown.push(line.into());
@@ -195,8 +200,13 @@ impl Settings {
             word(&TypingEcho::ALL, self.typing_echo),
             word(&SWITCH, self.screen_at_startup),
         );
-        if let Some(device) = &self.sound_device {
-            text += &format!("sound_device={device}\n");
+        for (name, device) in [
+            ("sound_device", &self.sound_device),
+            ("heard_device", &self.heard_device),
+        ] {
+            if let Some(device) = device {
+                text += &format!("{name}={device}\n");
+            }
         }
         for line in &self.unknown {
             text += line;
@@ -329,6 +339,7 @@ mod tests {
             punctuation: Punctuation::All,
             typing_echo: TypingEcho::CharactersAndWords,
             sound_device: Some("plughw:PCH,3".into()),
+            heard_device: Some("plughw:0,3".into()),
             screen_at_startup: false,
             unknown: vec!["voice=anna".into()],
         };

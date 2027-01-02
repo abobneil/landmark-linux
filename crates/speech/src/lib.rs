@@ -5,17 +5,48 @@ pub mod espeak;
 #[cfg(any(test, feature = "testing"))]
 pub mod fake;
 mod output;
+mod progress;
 pub mod speaker;
 pub mod tones;
 pub mod trace;
 
 use std::ops::ControlFlow;
 
-pub use speaker::{Health, Speaker};
+pub use progress::Progress;
+pub use speaker::{Devices, Health, Returned, Speaker};
 pub use trace::{SpeechEvent, Trace};
 
 /// Samples a second, in one channel, everywhere between voice and device.
 pub const SAMPLE_RATE: u32 = 22_050;
+
+/// How words are to be spoken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Manner {
+    pub words_per_minute: u32,
+    /// Percent of the loudest.
+    pub volume: u32,
+    /// 0 is the lowest and 100 the highest.
+    pub pitch: u32,
+}
+
+impl Default for Manner {
+    fn default() -> Self {
+        Self {
+            words_per_minute: 175,
+            volume: 50,
+            pitch: 50,
+        }
+    }
+}
+
+/// What a voice hands over.
+#[derive(Clone, Copy, Debug)]
+pub enum Part<'a> {
+    /// The samples that follow are those of the word that begins at this byte
+    /// of the text. A voice that cannot tell leaves it out.
+    Word(usize),
+    Samples(&'a [i16]),
+}
 
 /// Turns words into sound. Implement this to replace the voice.
 pub trait Voice: Send {
@@ -24,8 +55,8 @@ pub trait Voice: Send {
     fn speak(
         &mut self,
         text: &str,
-        words_per_minute: u32,
-        out: &mut dyn FnMut(&[i16]) -> ControlFlow<()>,
+        manner: Manner,
+        out: &mut dyn FnMut(Part) -> ControlFlow<()>,
     ) -> Result<(), String>;
 }
 
@@ -53,4 +84,7 @@ pub trait Sound {
 
     /// Forgets the device and all sound in it. Called after every problem.
     fn close(&mut self);
+
+    /// Leaves this device for another one, which opens with the next `write`.
+    fn select(&mut self, name: &str);
 }

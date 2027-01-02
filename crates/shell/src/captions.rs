@@ -2,8 +2,9 @@
 //! the voice and go away a few seconds after it ends.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use headland_speech::Progress;
 
 use crate::picture::wrap;
 
@@ -16,21 +17,20 @@ pub const STAYS: Duration = Duration::from_secs(4);
 /// Words that are being spoken, and how far the voice has got.
 pub struct Caption {
     words: String,
-    heard: Arc<AtomicBool>,
+    progress: Arc<Progress>,
 }
 
 impl Caption {
-    pub fn new(words: &str, heard: Arc<AtomicBool>) -> Self {
-        let words = words.into();
-        Self { words, heard }
+    pub fn new(words: String, progress: Arc<Progress>) -> Self {
+        Self { words, progress }
     }
 
     pub fn is_over(&self) -> bool {
-        self.heard.load(Ordering::Acquire)
+        self.progress.is_over()
     }
 
     pub fn lines(&self, columns: usize) -> Vec<String> {
-        lines(&self.words, 0, columns)
+        lines(&self.words, self.progress.reached(), columns)
     }
 }
 

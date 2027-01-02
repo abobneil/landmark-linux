@@ -141,16 +141,25 @@ pub fn wrap(text: &str, width: usize, marker: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::commands::{self, Scope};
     use crate::launcher::Launcher;
+    use crate::preferences::Preferences;
+    use crate::settings::Settings;
     use headland_structure::App;
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
-    fn launcher(width: usize, height: usize) -> Vec<Row> {
-        let place = Launcher.place();
+    /// The launcher, with the person on Settings.
+    pub fn launcher() -> Picture {
+        let preferences = Preferences::new(Settings::default(), "default", Vec::new);
+        let launcher = Launcher {
+            preferences: Rc::new(RefCell::new(preferences)),
+        };
+        let place = launcher.place();
         let hints = commands::hints(Scope::List, place.content.enter(1), false);
-        Picture::new(&place, 1, &hints).rows(width, height)
+        Picture::new(&place, 1, &hints)
     }
 
     fn texts(rows: &[Row]) -> Vec<&str> {
@@ -159,7 +168,7 @@ mod tests {
 
     #[test]
     fn shows_the_place_and_the_keys() {
-        let rows = launcher(60, 12);
+        let rows = launcher().rows(60, 12);
         assert_eq!(
             texts(&rows),
             [
@@ -184,12 +193,12 @@ mod tests {
     #[test]
     fn keeps_the_current_thing_when_room_is_short() {
         assert_eq!(
-            texts(&launcher(14, 4)),
+            texts(&launcher().rows(14, 4)),
             ["Launcher", "", "  1 Notes", "> 2 Settings"]
         );
         // Too little even for that. Nothing may fail.
         for (width, height) in [(0, 0), (1, 1), (3, 2), (1, 3)] {
-            assert_eq!(launcher(width, height).len(), height);
+            assert_eq!(launcher().rows(width, height).len(), height);
         }
     }
 

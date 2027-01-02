@@ -236,9 +236,7 @@ impl Caption<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::{self, Scope};
-    use crate::launcher::Launcher;
-    use headland_structure::App;
+    use crate::picture::tests::launcher;
 
     const SIZES: [(usize, usize); 9] = [
         (640, 480),
@@ -251,12 +249,6 @@ mod tests {
         (3840, 2160),
         (1080, 1920),
     ];
-
-    fn launcher() -> Picture {
-        let place = Launcher.place();
-        let hints = commands::hints(Scope::List, place.content.enter(1), false);
-        Picture::new(&place, 1, &hints)
-    }
 
     fn dots(width: usize, height: usize, caption: &[String]) -> Vec<Vec<Color>> {
         let mut dots = Vec::new();

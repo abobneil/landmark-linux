@@ -102,6 +102,9 @@ impl Content {
 pub enum Next {
     /// Go into another place. Escape comes back to this one.
     Open(Box<dyn App>),
+    /// Let the person change the setting they chose. Its value is part of the
+    /// name of the item.
+    Change,
     /// Leave this place.
     Back,
     /// Turn the computer off.

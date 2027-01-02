@@ -1,32 +1,34 @@
 //! The shell on a real machine: keyboard, voice, screen and systemd.
 //!
-//! From the environment:
-//! - `HEADLAND_AUDIO_DEVICE`: the ALSA device. "default" if not set.
+//! What the person chose is in a file, see settings.rs. Settings of the computer
+//! are in the environment:
+//! - `HEADLAND_AUDIO_DEVICE`: the ALSA device, unless the person chose one.
+//!   "default" if not set.
 //! - `HEADLAND_SPEECH_TRACE`: a file to record every utterance and key in.
 //! - `HEADLAND_CAPTIONS`: "always" starts with captions on, for development.
 //! - `RUNTIME_DIRECTORY`: from systemd. Remembers the place after a failure.
-//! - `STATE_DIRECTORY`: from systemd. Has the settings of the person.
+//! - `STATE_DIRECTORY`: from systemd. Has the file with the person's settings.
 
 mod console;
 mod display;
 mod screen;
 
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use headland_shell::captions::Caption;
-use headland_shell::launcher::Launcher;
 use headland_shell::picture::Picture;
+use headland_shell::preferences::Preferences;
 use headland_shell::saved::Saved;
 use headland_shell::session::Session;
-use headland_shell::settings::Settings;
+use headland_shell::settings::{Keeper, Settings};
 use headland_shell::shell::{Event, Machine, Shell};
 use headland_shell::systemd;
-use headland_speech::alsa::AlsaSound;
+use headland_speech::alsa::{AlsaSound, SoundDevice};
 use headland_speech::espeak::Espeak;
 use headland_speech::{Health, Speaker, Trace, tones};
 
@@ -53,41 +55,53 @@ fn main() {
         return;
     }
     let (events, inbox) = channel();
+    let folder = |name| env::var_os(name).map(PathBuf::from);
+    let mut saved = Saved::new(folder("RUNTIME_DIRECTORY").as_deref());
+    let state = folder("STATE_DIRECTORY");
+    let settings = Settings::load(state.as_deref());
+    let screen_at_startup = settings.screen_at_startup;
+    let mut preferences = Preferences::new(settings, &device, SoundDevice::all);
+    if preferences.is_device_chosen() && saved.did_hang(preferences.device()) {
+        preferences.drop_device();
+    }
     let sound_events = events.clone();
     let speaker = Speaker::start(
         || Espeak::load(VOICE).expect("no voice"),
-        move || AlsaSound::new(&device),
+        AlsaSound::new,
+        preferences.devices(),
         tones::start,
         open_trace(),
-        move |generation| {
-            let _ = sound_events.send(Event::SoundReturned(generation));
+        move |returned| {
+            let _ = sound_events.send(Event::SoundReturned(returned));
         },
     );
     if only_check {
-        let session = Session::new(Box::new(Launcher), 1);
-        let shell = Shell::start(session, speaker, NoConsole, Saved::new(None), true);
+        preferences.device_was_heard();
+        let session = Session::new(preferences, 1);
+        let keeper = Keeper::new(None, || {});
+        let shell = Shell::start(session, speaker, NoConsole, saved, keeper, true);
         shell.speaker().wait(Duration::from_secs(15));
         exit(i32::from(!shell.was_heard()));
     }
-    let folder = env::var_os("STATE_DIRECTORY");
-    let settings = Settings::load(folder.as_deref().map(Path::new));
-    let folder = env::var_os("RUNTIME_DIRECTORY");
-    let mut saved = Saved::new(folder.as_deref().map(Path::new));
-    let screen_on = saved.screen(settings.screen_at_startup);
+    let screen_on = saved.screen(screen_at_startup);
     let console = Console::take_over(screen_on, events.clone());
     let console = console.expect("no text console on standard input");
     let number = console.number();
     let in_front = console.is_in_front();
-    let mut session = Session::new(Box::new(Launcher), number);
+    let mut session = Session::new(preferences, number);
     session.screen_starts(screen_on);
     session.set_captions(env::var_os("HEADLAND_CAPTIONS").is_some_and(|when| when == "always"));
+    let save_events = events.clone();
+    let keeper = Keeper::new(state.as_deref(), move || {
+        let _ = save_events.send(Event::NotSaved);
+    });
     thread::spawn(move || {
         let error = console::read_input(number, in_front, &events).unwrap_err();
         // Without keys the shell is of no use. A new start may find them again.
         eprintln!("lost the keyboard: {error}");
         exit(1);
     });
-    let mut shell = Shell::start(session, speaker, console, saved, in_front);
+    let mut shell = Shell::start(session, speaker, console, saved, keeper, in_front);
 
     let started = Instant::now();
     loop {
@@ -100,6 +114,7 @@ fn main() {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => exit(1),
         }
+        shell.tick(Instant::now());
         let health = shell.speaker().health();
         if health == Health::Broken {
             eprintln!("words fail again and again");

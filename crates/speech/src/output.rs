@@ -8,7 +8,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::{Health, NoSound, SAMPLE_RATE, Sound};
+use crate::{Health, NoSound, Returned, SAMPLE_RATE, Sound};
 
 /// 5 milliseconds. Words can be stopped after each piece.
 pub const PIECE: usize = SAMPLE_RATE as usize / 200;
@@ -41,9 +41,11 @@ impl Report {
 pub struct Output<S, F> {
     sound: S,
     report: Arc<Report>,
-    /// Called with the generation when words were lost and can be said again.
+    /// Called when words were lost and can be said again.
     on_return: F,
     generation: u64,
+    /// Whether this is the device to use when the wanted one does not play.
+    is_safe_one: bool,
     /// Whether the device may get words.
     ready: bool,
     /// Samples given to the device since it opened, and how many of them it
@@ -53,13 +55,14 @@ pub struct Output<S, F> {
     last_sample: i16,
 }
 
-impl<S: Sound, F: FnMut(u64)> Output<S, F> {
+impl<S: Sound, F: FnMut(Returned)> Output<S, F> {
     pub fn new(sound: S, report: Arc<Report>, on_return: F) -> Self {
         Self {
             sound,
             report,
             on_return,
             generation: 0,
+            is_safe_one: false,
             ready: false,
             given: 0,
             waiting: 0,
@@ -89,7 +92,20 @@ impl<S: Sound, F: FnMut(u64)> Output<S, F> {
     }
 
     pub fn ask_for_words(&mut self) {
-        (self.on_return)(self.generation);
+        (self.on_return)(Returned {
+            generation: self.generation,
+            on_safe_device: self.is_safe_one,
+        });
+    }
+
+    /// Goes to another device. It has to prove itself like one that was lost.
+    pub fn change(&mut self, name: &str, is_safe_one: bool) {
+        self.sound.select(name);
+        self.is_safe_one = is_safe_one;
+        self.given = 0;
+        self.waiting = 0;
+        self.ready = false;
+        self.generation += 1;
     }
 
     /// Plays silence, or another sound that may be lost, while no words are in

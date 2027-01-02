@@ -10,13 +10,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use headland_shell::captions::Caption;
-use headland_shell::launcher::Launcher;
 use headland_shell::picture::Picture;
+use headland_shell::preferences::Preferences;
 use headland_shell::saved::Saved;
 use headland_shell::session::Session;
+use headland_shell::settings::{Keeper, Settings};
 use headland_shell::shell::{Event, Machine, Shell};
-use headland_speech::fake::{Device, FakeSound, FakeVoice, TempFolder};
-use headland_speech::{Health, Speaker, Trace};
+use headland_speech::fake::{Device, FakeSound, FakeVoice, TempFolder, devices};
+use headland_speech::{Health, Sound, Speaker, Trace};
+
+const USUAL: &str = FakeSound::USUAL;
+const OTHER: &str = FakeSound::OTHER;
 
 const ESCAPE: u16 = 1;
 const ENTER: u16 = 28;
@@ -100,16 +104,34 @@ impl<'a> Rig<'a> {
         let trace = folder.join("trace");
         let sound = FakeSound::new(device);
         let (send, returns) = channel();
+        let mut saved = Saved::new(Some(folder));
+        let mut settings = Settings::load(Some(folder));
+        if !folder.join("settings").exists() {
+            settings.heard_device = Some(USUAL.into());
+        }
+        let mut preferences = Preferences::new(settings, USUAL, devices);
+        if preferences.is_device_chosen() && saved.did_hang(preferences.device()) {
+            preferences.drop_device();
+        }
+        let save_events = send.clone();
+        let keeper = Keeper::new(Some(folder), move || {
+            let _ = save_events.send(Event::NotSaved);
+        });
         let speaker = Speaker::start(
             || FakeVoice,
             {
                 let sound = sound.clone();
-                move || sound
+                move |name| {
+                    let mut sound = sound;
+                    sound.select(name);
+                    sound
+                }
             },
+            preferences.devices(),
             Vec::new,
             Trace::to_file(&trace).unwrap(),
-            move |generation| {
-                let _ = send.send(Event::SoundReturned(generation));
+            move |returned| {
+                let _ = send.send(Event::SoundReturned(returned));
             },
         );
         let consoles = Arc::new(Mutex::new(Consoles::default()));
@@ -117,10 +139,9 @@ impl<'a> Rig<'a> {
             consoles: consoles.clone(),
             trace,
         };
-        let session = Session::new(Box::new(Launcher), 1);
-        let saved = Saved::new(Some(folder));
+        let session = Session::new(preferences, 1);
         Self {
-            shell: Shell::start(session, speaker, machine, saved, in_front),
+            shell: Shell::start(session, speaker, machine, saved, keeper, in_front),
             sound,
             consoles,
             returns,
@@ -165,7 +186,8 @@ impl<'a> Rig<'a> {
                 .last()
                 .is_some_and(|last| last == words)
         });
-        assert!(self.sound.heard().ends_with(words), "{words} in the sound");
+        let heard = self.sound.heard();
+        assert!(heard.ends_with(words), "{words} in the sound {heard}");
     }
 }
 
@@ -360,6 +382,27 @@ fn comes_back_after_a_failure_and_says_so() {
     rig.hears("Headland restarted. Launcher. Settings, 2 of 4.");
 }
 
+#[test]
+fn says_that_it_was_restarted_until_it_was_heard() {
+    let folder = TempFolder::new();
+    drop(Rig::start(&folder, Device::Playing, true));
+    std::fs::write(folder.join("position"), "settings").unwrap();
+    // The person is at another console, and comes back while there is no sound.
+    let mut rig = Rig::start(&folder, Device::Playing, false);
+    rig.hears(ELSEWHERE);
+    rig.sound.set(Device::Absent);
+    rig.until("loss", |rig| {
+        rig.shell.speaker().health() == Health::NoDevice
+    });
+    rig.take(Event::Returned);
+    rig.press(DOWN);
+    rig.sound.set(Device::Playing);
+    rig.settle();
+    rig.hears("Headland restarted. Launcher, list. Help, 3 of 4.");
+    rig.press(DOWN);
+    rig.hears("Shut down, 4 of 4");
+}
+
 /// What systemd does when the shell ends, with a `systemctl` that works or not.
 fn after_shell(folder: &TempFolder, status: &str, systemctl: &str) -> bool {
     let fake = folder.join("systemctl");
@@ -492,7 +535,7 @@ fn a_failed_shut_down_is_announced() {
 
 /// A shell whose computer should be off.
 fn after_failed_shut_down(folder: &TempFolder) -> Rig<'_> {
-    std::fs::write(folder.join("position"), "shutting down\n175\nsettings").unwrap();
+    std::fs::write(folder.join("position"), "shutting down\nsettings").unwrap();
     Rig::start(folder, Device::Hung, true)
 }
 
@@ -523,7 +566,7 @@ fn a_failed_shut_down_is_told_until_it_was_heard() {
 fn a_failed_shut_down_is_told_at_another_console_too() {
     let folder = TempFolder::new();
     let position = folder.join("position");
-    std::fs::write(&position, "shutting down\n175\nsettings").unwrap();
+    std::fs::write(&position, "shutting down\nsettings").unwrap();
     let mut rig = Rig::start(&folder, Device::Playing, false);
     rig.hears(&format!("Shutting down failed. {ELSEWHERE}"));
     rig.take(Event::Returned);
@@ -531,7 +574,7 @@ fn a_failed_shut_down_is_told_at_another_console_too() {
     drop(rig);
 
     // If the person comes back before that was heard, the greeting has it.
-    std::fs::write(&position, "shutting down\n175\nsettings").unwrap();
+    std::fs::write(&position, "shutting down\nsettings").unwrap();
     let mut rig = Rig::start(&folder, Device::Hung, false);
     rig.take(Event::Returned);
     rig.sound.set(Device::Playing);
@@ -698,7 +741,8 @@ fn a_loss_does_not_hinder_a_person_who_goes_through_a_list() {
         rig.press(DOWN);
         assert_eq!(rig.shell.speaker().health(), Health::Working);
     }
-    rig.hears("Bottom");
+    rig.press(END);
+    rig.hears("Shut down, 4 of 4");
     assert_eq!(rig.texts("failed").len(), 1);
 }
 
@@ -767,6 +811,168 @@ fn ends_as_well_if_the_way_back_from_a_console_does_not_come_through() {
     assert!(!rig.ends());
     rig.take(Event::Returned);
     rig.hears("Headland restarted. Launcher. Notes, 1 of 4.");
+}
+
+// Settings that could take speech away.
+
+const LEFT: u16 = 105;
+const RIGHT: u16 = 106;
+
+impl Rig<'_> {
+    /// Opens the row of Settings that is so many below the first.
+    fn change_setting(&mut self, row: usize) {
+        self.press(DOWN);
+        self.press(ENTER);
+        (0..row).for_each(|_| self.press(DOWN));
+        self.press(ENTER);
+    }
+
+    /// The shell after so many seconds without a key.
+    fn after(&mut self, seconds: u64) {
+        self.shell
+            .tick(Instant::now() + Duration::from_secs(seconds));
+    }
+
+    /// Lets the shell hear that there is sound on another device.
+    fn change_device(&mut self, name: &str) {
+        let event = self.returns.recv_timeout(Duration::from_secs(5)).unwrap();
+        self.take(event);
+        assert_eq!(self.sound.name(), name);
+    }
+
+    fn saved_settings(&self, contains: &str) {
+        self.until(contains, |rig| {
+            std::fs::read_to_string(rig.folder.join("settings"))
+                .is_ok_and(|text| text.contains(contains))
+        });
+    }
+}
+
+#[test]
+fn a_change_nobody_confirms_goes_away_by_itself() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.change_setting(1);
+    rig.press(LEFT);
+    rig.hears("45 percent");
+    rig.after(9);
+    rig.press(LEFT);
+    rig.after(9);
+    rig.hears("40 percent");
+    rig.after(11);
+    rig.hears("No key was pressed. Back to 50 percent.");
+    // Only once, and the list is as before.
+    rig.after(30);
+    rig.press(DOWN);
+    rig.hears("Pitch, 50 percent, 3 of 7");
+    // A setting that leaves speech as it is stays open.
+    rig.press(DOWN);
+    rig.press(ENTER);
+    rig.press(RIGHT);
+    rig.after(60);
+    rig.hears("Most");
+}
+
+#[test]
+fn what_is_kept_is_there_after_a_restart() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.change_setting(1);
+    rig.press(RIGHT);
+    rig.press(ENTER);
+    rig.saved_settings("volume=55\n");
+    // This one is only tried.
+    rig.press(ENTER);
+    rig.press(RIGHT);
+    rig.hears("60 percent");
+    drop(rig);
+    let rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears("Headland restarted. Settings. Speech volume, 55 percent, 2 of 7.");
+}
+
+#[test]
+fn words_wait_for_a_new_sound_device() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    rig.change_setting(5);
+    rig.press(RIGHT);
+    rig.change_device(OTHER);
+    rig.hears("Screen. If you hear these words clearly, press Enter.");
+    // Nobody hears it there.
+    rig.after(11);
+    rig.change_device(USUAL);
+    rig.hears("No key was pressed. Back to Speakers or headphones.");
+    assert!(rig.texts("failed").is_empty());
+
+    rig.press(ENTER);
+    rig.press(RIGHT);
+    rig.change_device(OTHER);
+    rig.press(ENTER);
+    rig.hears("Kept. Screen.");
+    rig.saved_settings(&format!("sound_device={OTHER}\nheard_device={OTHER}\n"));
+    rig.after(0);
+    drop(rig);
+    let rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears("Headland restarted. Settings. Sound device, Screen, 6 of 7.");
+    assert_eq!(rig.sound.name(), OTHER);
+}
+
+#[test]
+fn a_sound_device_that_does_not_play_is_left_again() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    rig.change_setting(5);
+    rig.press(LEFT);
+    rig.change_device(USUAL);
+    rig.change_device(USUAL);
+    rig.hears("That sound device does not play. Back to Speakers or headphones.");
+    rig.press(DOWN);
+    rig.hears("Screen at startup, on, 7 of 7");
+}
+
+#[test]
+fn says_so_if_the_chosen_sound_device_is_gone() {
+    const WORDS: &str = "Your sound device does not play. This is another one.";
+    let folder = TempFolder::new();
+    std::fs::write(folder.join("settings"), format!("sound_device={OTHER}")).unwrap();
+    // The last start ended before the device played, so it is not tried again.
+    std::fs::write(folder.join("device"), OTHER).unwrap();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    let question = "If you hear these words clearly, press Enter.";
+    rig.hears(&format!("{WORDS} {GREETING} {question}"));
+    assert_eq!(rig.sound.name(), USUAL);
+    assert!(!folder.join("device").exists());
+    drop(rig);
+
+    // A device that was unplugged is waited for, but not for long.
+    let missing = FakeSound::MISSING;
+    std::fs::write(folder.join("settings"), format!("sound_device={missing}")).unwrap();
+    rig = Rig::start(&folder, Device::Playing, true);
+    rig.change_device(USUAL);
+    rig.hears(&format!(
+        "Headland restarted. {WORDS} Launcher, list. Notes, 1 of 4."
+    ));
+}
+
+#[test]
+fn says_if_the_settings_were_not_saved() {
+    let folder = TempFolder::new();
+    std::fs::create_dir(folder.join("settings")).unwrap();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.press(DOWN);
+    rig.take(Event::Key {
+        code: INSERT,
+        down: true,
+    });
+    rig.take(Event::Key {
+        code: CONTROL,
+        down: true,
+    });
+    rig.press(103);
+    rig.settle();
+    rig.hears("Your settings could not be saved");
 }
 
 #[test]

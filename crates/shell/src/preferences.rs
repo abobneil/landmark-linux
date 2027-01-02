@@ -1,0 +1,351 @@
+//! Changing the settings: one at a time, heard at once, and never for good
+//! before the person has said so.
+//!
+//! While a setting is tried, the old value waits. A change of the sound of
+//! speech can leave the person without any speech to undo it with, so there
+//! the shell brings the old value back when no key comes.
+
+use headland_speech::Devices;
+use headland_speech::alsa::SoundDevice;
+
+use crate::settings::{
+    PITCH, Punctuation, RATE, Range, SWITCH, Settings, TypingEcho, VOLUME, word,
+};
+use crate::spoken::{capitalised, sentences};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Setting {
+    Rate,
+    Volume,
+    Pitch,
+    Punctuation,
+    TypingEcho,
+    SoundDevice,
+    ScreenAtStartup,
+}
+
+impl Setting {
+    /// In the order of the list. The first word names the row to the shell.
+    pub const ALL: [(Self, &str, &str); 7] = [
+        (Self::Rate, "rate", "Speech rate"),
+        (Self::Volume, "volume", "Speech volume"),
+        (Self::Pitch, "pitch", "Pitch"),
+        (Self::Punctuation, "punctuation", "Punctuation"),
+        (Self::TypingEcho, "typing-echo", "Typing echo"),
+        (Self::SoundDevice, "sound-device", "Sound device"),
+        (Self::ScreenAtStartup, "screen", "Screen at startup"),
+    ];
+
+    /// Whether a wrong value can take speech away.
+    fn can_silence(self) -> bool {
+        matches!(
+            self,
+            Self::Rate | Self::Volume | Self::Pitch | Self::SoundDevice
+        )
+    }
+}
+
+/// Asked when a sound device is new. The answer is Enter.
+pub const QUESTION: &str = "If you hear these words clearly, press Enter.";
+
+const RESTORED: &str = "Speech restored.";
+
+pub struct Preferences {
+    now: Settings,
+    /// The setting that is being tried, and all settings before that.
+    tried: Option<(Setting, Settings)>,
+    /// The last speech that the person used before they changed it.
+    worked: Settings,
+    /// Whether the last thing the person did was to change the rate by key.
+    /// Several steps in a row are one change.
+    changing_rate: bool,
+    /// The sound device of this computer's own setting.
+    usual_device: String,
+    find_devices: fn() -> Vec<SoundDevice>,
+    devices: Vec<SoundDevice>,
+}
+
+impl Preferences {
+    pub fn new(
+        settings: Settings,
+        usual_device: &str,
+        find_devices: fn() -> Vec<SoundDevice>,
+    ) -> Self {
+        Self {
+            worked: settings.clone(),
+            now: settings,
+            tried: None,
+            changing_rate: false,
+            usual_device: usual_device.into(),
+            find_devices,
+            devices: Vec::new(),
+        }
+    }
+
+    /// The settings to speak with, also while one is only tried.
+    pub fn now(&self) -> &Settings {
+        &self.now
+    }
+
+    /// The settings to keep.
+    pub fn kept(&self) -> &Settings {
+        self.tried.as_ref().map_or(&self.now, |(_, before)| before)
+    }
+
+    pub fn device(&self) -> &str {
+        self.device_of(&self.now)
+    }
+
+    /// The present device, and the one to go back to if it does not play.
+    pub fn devices(&self) -> Devices {
+        let wanted = self.device();
+        let before = self.device_of(self.kept());
+        let safe = if before == wanted {
+            &self.usual_device
+        } else {
+            before
+        };
+        Devices {
+            wanted: wanted.into(),
+            safe: safe.into(),
+        }
+    }
+
+    /// Whether the person chose the sound device themselves.
+    pub fn is_device_chosen(&self) -> bool {
+        self.device() != self.usual_device
+    }
+
+    fn device_of<'a>(&'a self, settings: &'a Settings) -> &'a str {
+        settings
+            .sound_device
+            .as_deref()
+            .unwrap_or(&self.usual_device)
+    }
+
+    pub fn is_trying_device(&self) -> bool {
+        matches!(&self.tried, Some((Setting::SoundDevice, _)))
+    }
+
+    pub fn is_trying(&self) -> bool {
+        self.tried.is_some()
+    }
+
+    /// Whether the old value has to come back by itself.
+    pub fn is_risky(&self) -> bool {
+        matches!(&self.tried, Some((setting, _)) if setting.can_silence())
+    }
+
+    /// Looks which sound devices there are now. Too slow for every key press.
+    pub fn look_for_devices(&mut self) {
+        self.devices = (self.find_devices)();
+    }
+
+    /// Each setting with its value: "Speech rate, 175 words a minute".
+    pub fn rows(&self) -> impl Iterator<Item = (&'static str, String)> {
+        Setting::ALL
+            .iter()
+            .map(|(setting, id, name)| (*id, format!("{name}, {}", self.value(*setting))))
+    }
+
+    pub fn begin(&mut self, id: &str) -> String {
+        let found = Setting::ALL.iter().find(|(_, other, _)| *other == id);
+        let Some((setting, _, name)) = found else {
+            return String::new();
+        };
+        if *setting == Setting::SoundDevice {
+            self.look_for_devices();
+        }
+        self.tried = Some((*setting, self.now.clone()));
+        let row = format!("{name}, {}", self.value(*setting));
+        sentences(&[&row, "Enter to keep", "Escape to cancel"])
+    }
+
+    /// For a person who presses a key that does nothing here.
+    pub fn still_trying(&self) -> String {
+        let value = match self.tried {
+            Some((setting, _)) => capitalised(&self.value(setting)),
+            None => String::new(),
+        };
+        sentences(&[&value, "Enter to keep", "Escape to cancel"])
+    }
+
+    /// Forgets the chosen device, because it kept the shell from working.
+    pub fn drop_device(&mut self) {
+        self.now.sound_device = None;
+        self.worked.sound_device = None;
+    }
+
+    /// The next value up or down. Numbers end, the others go round.
+    pub fn step(&mut self, more: bool) -> String {
+        let Some((setting, _)) = self.tried else {
+            return String::new();
+        };
+        let now = &mut self.now;
+        let at_the_end = match setting {
+            Setting::Rate => RATE.step(&mut now.rate, more, ["Slowest", "Fastest"]),
+            Setting::Volume => VOLUME.step(&mut now.volume, more, ["Quietest", "Loudest"]),
+            Setting::Pitch => PITCH.step(&mut now.pitch, more, ["Lowest", "Highest"]),
+            Setting::Punctuation => round(&Punctuation::ALL, &mut now.punctuation, more),
+            Setting::TypingEcho => round(&TypingEcho::ALL, &mut now.typing_echo, more),
+            Setting::ScreenAtStartup => round(&SWITCH, &mut now.screen_at_startup, more),
+            Setting::SoundDevice => return self.step_device(more),
+        };
+        let value = capitalised(&self.value(setting));
+        match at_the_end {
+            Some(end) => sentences(&[end, &value]),
+            None => value,
+        }
+    }
+
+    fn step_device(&mut self, more: bool) -> String {
+        let count = self.devices.len();
+        let here = self.place_of(self.device());
+        let next = match here {
+            Some(_) if count == 1 => return "There is only one sound device".into(),
+            Some(here) => (here + if more { 1 } else { count - 1 }) % count,
+            None if count == 0 => return "There is no sound device to choose".into(),
+            None => 0,
+        };
+        let device = &self.devices[next];
+        self.now.sound_device = Some(device.name.clone());
+        sentences(&[&device.words, QUESTION])
+    }
+
+    fn place_of(&self, device: &str) -> Option<usize> {
+        self.devices.iter().position(|other| other.is(device))
+    }
+
+    pub fn keep(&mut self) -> String {
+        let Some((setting, before)) = self.tried.take() else {
+            return String::new();
+        };
+        if setting.can_silence() && before != self.now {
+            self.worked = before;
+        }
+        if setting == Setting::SoundDevice {
+            self.device_was_heard();
+        }
+        sentences(&["Kept", &capitalised(&self.value(setting))])
+    }
+
+    /// Takes the old value back.
+    pub fn cancel(&mut self) -> String {
+        let Some((setting, before)) = self.tried.take() else {
+            return String::new();
+        };
+        self.now = before;
+        format!("Back to {}", self.value(setting))
+    }
+
+    /// Without the list, by key. That is kept at once.
+    pub fn change_rate(&mut self, faster: bool) -> String {
+        if !self.changing_rate && self.tried.is_none() {
+            self.worked = self.now.clone();
+        }
+        let end = RATE.step(&mut self.now.rate, faster, ["Slowest", "Fastest"]);
+        if let Some((setting, before)) = &mut self.tried
+            && *setting != Setting::Rate
+        {
+            before.rate = self.now.rate;
+        }
+        self.changing_rate = true;
+        let value = self.value(Setting::Rate);
+        match end {
+            Some(end) => sentences(&[end, &value]),
+            None => value,
+        }
+    }
+
+    /// The person did something else than change the rate.
+    pub fn rate_is_settled(&mut self) {
+        self.changing_rate = false;
+    }
+
+    /// Goes back to the speech before the last change. If that is what there is
+    /// already, the person still asks for speech they can hear: then it is the
+    /// speech that Headland came with. Asking again leads back, so nothing is
+    /// lost by asking once too often.
+    pub fn restore_speech(&mut self) -> String {
+        if let Some((_, before)) = self.tried.take() {
+            let was_changed = speech(&self.now) != speech(&before);
+            self.now = before;
+            if was_changed {
+                return RESTORED.into();
+            }
+        }
+        let first = Settings::default();
+        let (speech, words) = if speech(&self.now) != speech(&self.worked) {
+            (&self.worked, RESTORED)
+        } else {
+            (&first, "Speech reset to what it was at first.")
+        };
+        self.now.rate = speech.rate;
+        self.now.volume = speech.volume;
+        self.now.pitch = speech.pitch;
+        self.now.sound_device.clone_from(&speech.sound_device);
+        words.into()
+    }
+
+    /// Whether the person ever said that they hear this sound device.
+    pub fn is_device_known(&self) -> bool {
+        self.now.heard_device.as_deref() == Some(self.device())
+    }
+
+    pub fn device_was_heard(&mut self) {
+        self.now.heard_device = Some(self.device().into());
+    }
+
+    fn value(&self, setting: Setting) -> String {
+        let now = &self.now;
+        match setting {
+            Setting::Rate => format!("{} words a minute", now.rate),
+            Setting::Volume => format!("{} percent", now.volume),
+            Setting::Pitch => format!("{} percent", now.pitch),
+            Setting::Punctuation => word(&Punctuation::ALL, now.punctuation).into(),
+            Setting::TypingEcho => word(&TypingEcho::ALL, now.typing_echo).into(),
+            Setting::ScreenAtStartup => word(&SWITCH, now.screen_at_startup).into(),
+            Setting::SoundDevice => match self.place_of(self.device()) {
+                Some(index) => self.devices[index].words.clone(),
+                None => "not connected".into(),
+            },
+        }
+    }
+}
+
+/// What "restore speech" brings back.
+fn speech(settings: &Settings) -> (u32, u32, u32, Option<&str>) {
+    (
+        settings.rate,
+        settings.volume,
+        settings.pitch,
+        settings.sound_device.as_deref(),
+    )
+}
+
+impl Range {
+    /// Goes one step, and answers with the word for the end if it is there.
+    fn step(&self, value: &mut u32, more: bool, ends: [&'static str; 2]) -> Option<&'static str> {
+        let wanted = if more {
+            (*value + self.step).min(self.highest)
+        } else {
+            value.saturating_sub(self.step).max(self.lowest)
+        };
+        if wanted == *value {
+            return Some(ends[usize::from(more)]);
+        }
+        *value = wanted;
+        None
+    }
+}
+
+fn round<T: Copy + PartialEq>(
+    all: &[(T, &'static str)],
+    value: &mut T,
+    more: bool,
+) -> Option<&'static str> {
+    let here = all.iter().position(|(one, _)| one == value).unwrap_or(0);
+    let next = here + if more { 1 } else { all.len() - 1 };
+    *value = all[next % all.len()].0;
+    None
+}

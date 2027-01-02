@@ -18,6 +18,11 @@ pub enum Action {
     JumpTo(char),
     Back,
 
+    Less,
+    More,
+    Keep,
+    Cancel,
+
     CommandKey,
     Stop,
     WhereAmI,
@@ -25,6 +30,7 @@ pub enum Action {
     Repeat,
     Faster,
     Slower,
+    RestoreSpeech,
     Screen,
     Captions,
     Console(u8),
@@ -47,6 +53,8 @@ pub struct Request {
 pub enum Scope {
     List,
     Document,
+    /// Changing a setting.
+    Value,
 }
 
 impl Scope {
@@ -60,7 +68,9 @@ impl Scope {
 
 const LIST: &[Scope] = &[Scope::List];
 const DOCUMENT: &[Scope] = &[Scope::Document];
-const EVERYWHERE: &[Scope] = &[Scope::List, Scope::Document];
+const VALUE: &[Scope] = &[Scope::Value];
+const PLACES: &[Scope] = &[Scope::List, Scope::Document];
+const EVERYWHERE: &[Scope] = &[Scope::List, Scope::Document, Scope::Value];
 
 pub struct Command {
     /// Of a command with a letter or a number, this is an example.
@@ -118,7 +128,7 @@ pub static COMMANDS: &[Command] = &[
         &[One(Plain, Key::Enter)],
         "Choose",
         "",
-        EVERYWHERE,
+        PLACES,
     ),
     command(
         Action::Previous,
@@ -188,7 +198,35 @@ pub static COMMANDS: &[Command] = &[
         &[One(Plain, Key::Escape)],
         "Go back",
         "go back",
-        EVERYWHERE,
+        PLACES,
+    ),
+    command(
+        Action::Less,
+        &[One(Plain, Key::Left)],
+        "Lower value",
+        "lower or higher",
+        VALUE,
+    ),
+    command(
+        Action::More,
+        &[One(Plain, Key::Right)],
+        "Higher value",
+        "lower or higher",
+        VALUE,
+    ),
+    command(
+        Action::Keep,
+        &[One(Plain, Key::Enter)],
+        "Keep",
+        "keep",
+        VALUE,
+    ),
+    command(
+        Action::Cancel,
+        &[One(Plain, Key::Escape)],
+        "Cancel",
+        "cancel",
+        VALUE,
     ),
     command(
         Action::CommandKey,
@@ -236,6 +274,13 @@ pub static COMMANDS: &[Command] = &[
         Action::Slower,
         &[One(CmdCtrl, Key::Down)],
         "Slower",
+        "",
+        EVERYWHERE,
+    ),
+    command(
+        Action::RestoreSpeech,
+        &[One(CmdCtrl, Key::Character('r'))],
+        "Undo speech changes",
         "",
         EVERYWHERE,
     ),
