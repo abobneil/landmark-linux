@@ -415,6 +415,8 @@ impl Session {
             Action::CommandKey => "Hold Insert or Caps Lock, and press another key",
             // There are no words to stop any more.
             Action::Stop | Action::Pause => "Nothing is being said",
+            // It ended while the person was in Help.
+            _ if !command.is_in(self.scope()) => "You are not changing this value any more",
             action => return self.react(action),
         };
         Reaction::say(spoken::sentences(&[explanation, &self.arrival()]))

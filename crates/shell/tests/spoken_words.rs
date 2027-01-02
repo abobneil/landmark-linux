@@ -911,6 +911,35 @@ fn a_failure_brings_the_person_back_to_the_same_place() {
     }
 }
 
+/// In the middle of a change of the speech volume, from 50 percent.
+fn trying_a_volume() -> Person {
+    let mut person = Person::at_the_launcher();
+    for keys in ["down", "enter", "down", "enter"] {
+        person.react(keys);
+    }
+    person.press("left", "45 percent");
+    person
+}
+
+#[test]
+fn a_change_that_ended_in_help_cannot_be_kept() {
+    for (row, name) in ["Lower", "Higher", "Keep", "Go back"].iter().enumerate() {
+        let mut person = trying_a_volume();
+        for keys in ["f1", "f1", "down", "down", "enter"] {
+            person.react(keys);
+        }
+        (0..row).for_each(|_| _ = person.react("down"));
+        let words = person.session.last_words();
+        assert!(words.contains(name), "{words}");
+        person.session.give_up_change();
+        person.press(
+            "enter",
+            "You are not changing this value any more. Settings. \
+             Speech volume, 50 percent, 2 of 7.",
+        );
+    }
+}
+
 #[test]
 fn screen_off_and_on() {
     let mut person = Person::at_the_launcher();
