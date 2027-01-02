@@ -5,6 +5,7 @@ pub mod launcher;
 pub mod picture;
 pub mod saved;
 pub mod session;
+pub mod settings;
 pub mod shell;
 pub mod spoken;
 pub mod systemd;

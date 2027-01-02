@@ -26,7 +26,7 @@ read -ra ssh <<< "${HEADLAND_SSH:-ssh}"
 if [ "${1:-}" = --remove ]; then
     "${ssh[@]}" "$HEADLAND_TARGET" sudo sh << 'REMOTE'
 systemctl disable --now headland-shell.service
-rm -rf /usr/lib/headland /etc/headland /run/headland
+rm -rf /usr/lib/headland /etc/headland /run/headland /var/lib/headland
 rm -f /usr/lib/systemd/system/headland-shell.service /usr/lib/sysusers.d/headland.conf \
     /usr/lib/sysctl.d/90-headland.conf /usr/lib/systemd/system.conf.d/90-headland.conf
 systemctl unmask getty@tty1.service
