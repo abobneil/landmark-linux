@@ -3,7 +3,9 @@
 //! "Screen off" is a promise: nobody can read anything. Only this decides what
 //! the person is told. Every change is a new request with a number of its own,
 //! also going to another console and coming back. The screen answers with that
-//! number, and an answer to an older request means nothing any more.
+//! number, and an answer to an older request means nothing any more. Once it
+//! cannot stand by its answer it takes it back. That counts at once, and the
+//! person is told if it lasts.
 
 use std::time::{Duration, Instant};
 
@@ -29,12 +31,13 @@ pub struct Request {
 
 pub struct Light {
     request: Request,
-    /// By when there has to be an answer, if there has to be one.
+    /// By when there has to be an answer, if one is missing.
     until: Option<Instant>,
     /// Whether the person pressed the key and has not heard the answer. That the
     /// screen is on is otherwise nothing to tell.
     asked: bool,
-    known: Option<&'static str>,
+    /// What the person was told about a screen that is to be off.
+    told: Option<&'static str>,
 }
 
 impl Light {
@@ -47,7 +50,7 @@ impl Light {
             request,
             until: None,
             asked: false,
-            known: None,
+            told: None,
         }
     }
 
@@ -63,7 +66,7 @@ impl Light {
     /// For somebody who asks where they are. Nothing if the screen is on, and
     /// nothing while it is not clear.
     pub fn known(&self) -> Option<&'static str> {
-        self.known
+        self.told.filter(|_| self.until.is_none())
     }
 
     /// The person pressed the key.
@@ -81,38 +84,45 @@ impl Light {
 
     fn renew(&mut self, now: Instant) {
         self.request.number += 1;
-        self.known = None;
+        self.told = None;
         let has_answer = self.request.in_front && (self.asked || !self.request.on);
         self.until = has_answer.then(|| now + PATIENCE);
     }
 
-    /// Says what the person has to hear. If the screen did not go on, the
-    /// request is now another one: it goes off again, all of it.
+    /// Whether the screen is as requested, or not any more. Says what the person
+    /// has to hear.
     pub fn answer(&mut self, number: u64, worked: bool, now: Instant) -> Option<&'static str> {
         if number != self.request.number {
             return None;
         }
+        if !worked {
+            if self.told == Some(OFF) {
+                self.until.get_or_insert(now + PATIENCE);
+            }
+            return None;
+        }
         self.until = None;
         let asked = std::mem::take(&mut self.asked);
-        match (self.request.on, worked) {
-            (true, true) => asked.then_some(ON),
-            (true, false) => {
-                self.request.on = false;
-                self.renew(now);
-                Some(SCREEN_NOT_ON)
-            }
-            (false, _) => {
-                let words = if worked { OFF } else { SCREEN_NOT_OFF };
-                let is_new = self.known.replace(words) != Some(words);
-                is_new.then_some(words)
-            }
+        if self.request.on {
+            return asked.then_some(ON);
         }
+        let is_new = self.told.replace(OFF) != Some(OFF);
+        is_new.then_some(OFF)
     }
 
-    /// To be called often. Without an answer in time the person is told too.
+    /// To be called often. Without an answer in time it did not work, and the
+    /// person is told. If the screen did not go on, the request is now another
+    /// one: it goes off again, all of it.
     pub fn tick(&mut self, now: Instant) -> Option<&'static str> {
         self.until.take_if(|until| now >= *until)?;
-        self.answer(self.request.number, false, now)
+        self.asked = false;
+        if self.request.on {
+            self.request.on = false;
+            self.renew(now);
+            return Some(SCREEN_NOT_ON);
+        }
+        self.told = Some(SCREEN_NOT_OFF);
+        self.told
     }
 }
 
@@ -166,6 +176,24 @@ mod tests {
         assert!(!light.request().on);
         assert_eq!(light.answer(on, true, now), None);
         assert_eq!(light.tick(now + PATIENCE * 2), Some(SCREEN_NOT_OFF));
+    }
+
+    #[test]
+    fn a_doubt_counts_at_once_and_is_told_if_it_lasts() {
+        let (mut light, now) = asked_for_off();
+        let off = light.request().number;
+        assert_eq!(light.answer(off, true, now), Some(OFF));
+        assert_eq!(light.known(), Some(OFF));
+        assert_eq!((light.answer(off, false, now), light.known()), (None, None));
+        assert_eq!(light.tick(now + PATIENCE / 2), None);
+        // It is so again, and the person heard that already.
+        assert_eq!(light.answer(off, true, now), None);
+        assert_eq!(light.known(), Some(OFF));
+        assert_eq!(light.tick(now + PATIENCE * 2), None);
+        assert_eq!(light.answer(off, false, now), None);
+        assert_eq!(light.tick(now + PATIENCE), Some(SCREEN_NOT_OFF));
+        assert_eq!(light.known(), Some(SCREEN_NOT_OFF));
+        assert_eq!(light.answer(off, true, now), Some(OFF));
     }
 
     #[test]
