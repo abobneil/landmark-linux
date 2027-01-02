@@ -383,6 +383,25 @@ fn another_sound_device_has_to_be_heard() {
 }
 
 #[test]
+fn the_list_of_sound_devices_stays_while_the_person_chooses() {
+    let mut person = Person::changing("Sound device", "Speakers or headphones");
+    // Before the first step a new list is welcome.
+    let mut all = devices();
+    all.remove(2);
+    person.session.devices_found(all.clone());
+    person.press("right", &format!("Screen. {QUESTION}"));
+    all.remove(1);
+    person.session.devices_found(all.clone());
+    person.session.heard_on(OTHER);
+    person.press("enter", "Kept. Screen.");
+    person.session.devices_found(all);
+    person.press(
+        "insert+tab",
+        "Settings, list, opened from Launcher. Sound device, not connected, 6 of 7.",
+    );
+}
+
+#[test]
 fn asks_once_whether_a_new_sound_device_is_heard() {
     let new = || Session::new(Preferences::new(Settings::default(), USUAL, || {}), 1);
     let mut person = Person {

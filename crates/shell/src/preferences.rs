@@ -54,6 +54,8 @@ struct Tried {
     before: Settings,
     /// The device that played then.
     playing_before: String,
+    /// Whether the person has gone to another value.
+    has_stepped: bool,
 }
 
 pub struct Preferences {
@@ -196,6 +198,10 @@ impl Preferences {
 
     pub fn devices_found(&mut self, devices: Vec<SoundDevice>) {
         self.is_looking = false;
+        // While the person chooses from the list, it stays as it is.
+        if self.is_trying_device() && self.tried.as_ref().is_some_and(|t| t.has_stepped) {
+            return;
+        }
         self.devices = Some(devices);
     }
 
@@ -221,6 +227,7 @@ impl Preferences {
             setting: *setting,
             before: self.now.clone(),
             playing_before: self.playing.clone(),
+            has_stepped: false,
         });
         let row = format!("{name}, {}", self.value(*setting));
         Some(sentences(&[&row, "Enter to keep", "Escape to cancel"]))
@@ -248,6 +255,9 @@ impl Preferences {
         let Some(setting) = self.setting() else {
             return String::new();
         };
+        if let Some(tried) = &mut self.tried {
+            tried.has_stepped = true;
+        }
         let now = &mut self.now;
         let at_the_end = match setting {
             Setting::Rate => RATE.step(&mut now.rate, more, ["Slowest", "Fastest"]),
