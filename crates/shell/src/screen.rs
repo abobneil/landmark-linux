@@ -13,6 +13,7 @@ use headland_shell::drawing::Layout;
 use headland_shell::picture::Picture;
 use headland_shell::shell::Event;
 
+use crate::console;
 use crate::display::{self, About, Memory, Off};
 
 /// How often the thread looks for a screen that was plugged in, and for the
@@ -30,6 +31,8 @@ enum Message {
     Show(Picture, Option<Caption>),
     Turn(bool),
     InFront(bool),
+    /// The kernel may have cleared the screen after the picture was drawn.
+    Cleared,
 }
 
 pub struct Screen {
@@ -42,6 +45,7 @@ impl Screen {
         let (messages, inbox) = channel();
         let may_draw = Arc::new(AtomicBool::new(in_front));
         let mut state = State {
+            messages: messages.clone(),
             events,
             may_draw: may_draw.clone(),
             in_front,
@@ -84,6 +88,8 @@ impl Screen {
 }
 
 struct State {
+    /// To itself.
+    messages: Sender<Message>,
     events: Sender<Event>,
     may_draw: Arc<AtomicBool>,
     in_front: bool,
@@ -150,11 +156,15 @@ impl State {
                 self.drawn = None;
             }
             Message::InFront(yes) => {
+                if yes {
+                    self.draw_after_switch();
+                }
                 self.in_front = yes;
                 self.drawn = None;
                 self.give_up = Instant::now() + PATIENCE;
                 self.adjust();
             }
+            Message::Cleared => self.drawn = None,
             Message::Turn(on) => {
                 self.on = on;
                 self.give_up = Instant::now();
@@ -168,6 +178,19 @@ impl State {
                 }
             }
         }
+    }
+
+    /// The kernel says that a console is in front and only then clears it. The
+    /// picture is drawn at once, and once more after that. The wait has a thread
+    /// of its own, because nothing can end it if the kernel hangs.
+    fn draw_after_switch(&self) {
+        let messages = self.messages.clone();
+        let wait = move || {
+            console::wait_for_switch();
+            let _ = messages.send(Message::Cleared);
+        };
+        // Without the thread there is still the first picture.
+        let _ = thread::Builder::new().spawn(wait);
     }
 
     /// Makes the power of the screens what it should be now.

@@ -22,6 +22,7 @@ use crate::screen::Screen;
 const KDSKBMODE: libc::c_ulong = 0x4B45;
 const K_MEDIUMRAW: libc::c_ulong = 2;
 const VT_ACTIVATE: libc::c_ulong = 0x5606;
+const VT_GETSTATE: libc::c_ulong = 0x5603;
 
 /// No cursor, no text, and the kernel does not turn screens off by itself after
 /// a while.
@@ -190,6 +191,16 @@ fn poll_for(fd: RawFd, events: libc::c_short) -> libc::pollfd {
         events,
         revents: 0,
     }
+}
+
+/// Returns once the kernel is done with bringing a console to the front.
+pub fn wait_for_switch() {
+    // struct vt_stat: the console in front, a signal and the consoles in use.
+    let mut state = [0_u16; 3];
+    // The kernel holds a lock through the whole switch and needs it for this.
+    // SAFETY: a struct of the right size that lives long enough. Without a
+    // console it fails, and then there is nothing to wait for.
+    unsafe { libc::ioctl(libc::STDIN_FILENO, VT_GETSTATE, &mut state) };
 }
 
 /// The number of the console in front.
