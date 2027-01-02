@@ -19,11 +19,13 @@ fn installs_the_program_it_has_just_built() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     std::fs::create_dir_all(folder.join("target/release")).unwrap();
     std::fs::write(folder.join("target/release/headland-shell"), "old").unwrap();
-    for part in ["tools", "system"] {
+    for part in ["tools", "system", "crates/shell/font"] {
+        let place = folder.join(part);
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
         let copied = Command::new("cp")
             .arg("-r")
             .arg(repository.join(part))
-            .arg(&*folder)
+            .arg(place)
             .status();
         assert!(copied.unwrap().success());
     }
@@ -64,11 +66,13 @@ echo new > \"$folder/release/headland-shell\"
         .position(|bytes| bytes == [0x1f, 0x8b, 8])
         .unwrap();
     std::fs::write(folder.join("files"), &sent[start..]).unwrap();
-    let program = Command::new("tar")
-        .arg("-xzOf")
-        .arg(folder.join("files"))
-        .arg("./usr/lib/headland/headland-shell")
-        .output()
-        .unwrap();
-    assert_eq!(program.stdout, b"new\n");
+    let installed = |file: &str| {
+        let mut tar = Command::new("tar");
+        tar.arg("-xzOf").arg(folder.join("files")).arg(file);
+        tar.output().unwrap().stdout
+    };
+    assert_eq!(installed("./usr/lib/headland/headland-shell"), b"new\n");
+    let license = std::fs::read(repository.join("crates/shell/font/OFL.TXT")).unwrap();
+    let place = "./usr/share/doc/headland/letters-license.txt";
+    assert_eq!(installed(place), license);
 }
