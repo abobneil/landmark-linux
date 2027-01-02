@@ -27,7 +27,7 @@ read -ra ssh <<< "${HEADLAND_SSH:-ssh}"
 if [ "${1:-}" = --remove ]; then
     "${ssh[@]}" "$HEADLAND_TARGET" sudo sh << 'REMOTE'
 systemctl disable --now headland-shell.service
-rm -rf /usr/lib/headland /etc/headland /run/headland /var/lib/headland
+rm -rf /usr/lib/headland /usr/share/doc/headland /etc/headland /run/headland /var/lib/headland
 rm -f /usr/lib/systemd/system/headland-shell.service /usr/lib/sysusers.d/headland.conf \
     /usr/lib/sysctl.d/90-headland.conf /usr/lib/systemd/system.conf.d/90-headland.conf
 systemctl unmask getty@tty1.service
@@ -47,6 +47,8 @@ staging=$(mktemp -d)
 trap 'rm -rf "$staging"' EXIT
 cp -r system/. "$staging"
 install "$program" "$staging/usr/lib/headland/"
+# The letters of the picture are in the program, and their license asks for this.
+install -D crates/shell/font/OFL.TXT "$staging/usr/share/doc/headland/letters-license.txt"
 mkdir -p "$staging/etc/headland"
 for name in HEADLAND_AUDIO_DEVICE HEADLAND_SPEECH_TRACE HEADLAND_SHUT_DOWN HEADLAND_CAPTIONS; do
     if [ -n "${!name:-}" ]; then

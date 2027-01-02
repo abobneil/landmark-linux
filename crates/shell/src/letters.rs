@@ -1,4 +1,5 @@
-//! The letters of the picture: Terminus Font, bold, part of the program. They
+//! The letters of the picture, part of the program. They are made from the font
+//! in the folder font, whose license comes with every copy of the program. They
 //! are 16 dots wide and 32 high, and get larger by making each dot larger.
 
 pub const WIDTH: usize = 16;
