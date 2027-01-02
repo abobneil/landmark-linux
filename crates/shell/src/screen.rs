@@ -196,6 +196,7 @@ impl<D: Display> Worker<D> {
         if !self.request.in_front || !self.display.is_in_front() {
             // The other consoles are always shown. The way back is a new
             // request, and for that everything is drawn again.
+            self.take_back();
             let _ = self.light();
             return Err(interrupted());
         }

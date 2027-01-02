@@ -444,9 +444,12 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
             } else if (voice.is_none() || has_begun && failures < FAILURES)
                 && let Some(Signal { sound, .. }) = &signal
             {
-                let played = self.play_whole(sound, &mut has_begun);
-                // As with words, one that is gone has not failed.
-                failures += u32::from(!matches!(played, Ok(()) | Err(NoSound::Absent)));
+                let mut begins = false;
+                let played = self.play_whole(sound, &mut begins);
+                has_begun |= begins;
+                // One that is gone has not failed, unless it took a part before.
+                let is_gone = !begins && played == Err(NoSound::Absent);
+                failures += u32::from(played.is_err() && !is_gone);
                 if played.is_ok()
                     && let Some(signal) = signal.take()
                 {
@@ -1072,8 +1075,12 @@ mod tests {
     #[test]
     fn a_signal_that_the_device_never_finishes_gives_way_to_words() {
         // In the middle of it, and before any of it.
-        for most in [15, 0] {
-            let sound = FakeSound::new(Device::RunsDryAfter(most));
+        for device in [
+            Device::RunsDryAfter(15),
+            Device::GoneAfter(15),
+            Device::RunsDryAfter(0),
+        ] {
+            let sound = FakeSound::new(device);
             let gate = Arc::new(Mutex::new(()));
             let hold = gate.lock().unwrap();
             let voice_gate = gate.clone();
@@ -1084,7 +1091,7 @@ mod tests {
             let mut rig = Rig::with_first_sound(sound, vec![voice], FirstSound::Signal);
             until("return", || rig.returns() >= 1);
             drop(hold);
-            if most == 0 {
+            if device == Device::RunsDryAfter(0) {
                 until("voice", || {
                     rig.speaker.shared.has_voice.load(Ordering::SeqCst)
                 });

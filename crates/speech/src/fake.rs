@@ -110,6 +110,8 @@ pub enum Device {
     RunsDry,
     /// Runs dry each time it has taken this many pieces of words.
     RunsDryAfter(usize),
+    /// The same, but it is gone for a moment.
+    GoneAfter(usize),
     Absent,
     Broken,
     /// Never comes back from a call.
@@ -275,6 +277,9 @@ impl Sound for FakeSound {
                     Device::Broken => return Err(NoSound::Broken),
                     Device::RunsDryAfter(most) if words && state.words >= most => {
                         return Err(NoSound::RanDry);
+                    }
+                    Device::GoneAfter(most) if words && state.words >= most => {
+                        return Err(NoSound::Absent);
                     }
                     Device::Hung => {}
                     device => {

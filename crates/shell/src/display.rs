@@ -68,9 +68,9 @@ pub struct Shape {
 }
 
 /// How dots are written to the memory.
-pub struct About {
-    pub width: usize,
-    pub height: usize,
+struct About {
+    width: usize,
+    height: usize,
     /// Where the first dot is, and how far apart lines are, in bytes.
     start: usize,
     line: usize,
@@ -122,7 +122,7 @@ struct Fixed {
 impl Shape {
     /// Only for what is known to come out right. No picture is better than a
     /// wrong one.
-    pub fn about(&self) -> io::Result<About> {
+    fn about(&self) -> io::Result<About> {
         let (variable, fixed) = (&self.variable, &self.fixed);
         let size = |number: u32| number as usize;
         let dot = size(variable.bits) / 8;

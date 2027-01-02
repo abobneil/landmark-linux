@@ -261,6 +261,22 @@ impl Steps {
         answers.collect()
     }
 
+    /// Whether the shell hears that the screen is no longer off while the
+    /// display, which may take its time, still has something to do.
+    fn takes_back_before_the_end(&mut self) -> bool {
+        let (sender, receiver) = channel();
+        self.worker.events = sender;
+        let (answers, was_taken_back) = (Rc::new(receiver), Rc::new(Cell::new(false)));
+        let (inbox, seen) = (answers.clone(), was_taken_back.clone());
+        self.fake.hook.replace(Some(Box::new(move || {
+            let answer = inbox.try_recv();
+            seen.set(seen.get() || matches!(answer, Ok(Event::ScreenTurned { worked: false, .. })));
+        })));
+        self.after(500);
+        assert!(answers.try_recv().is_err());
+        was_taken_back.get()
+    }
+
     fn is_dark(&self) -> bool {
         !self.fake.get().readable && !self.fake.get().panel_is_on
     }
@@ -468,18 +484,18 @@ fn off_is_taken_back_before_anything_else_once_the_memory_stays_readable() {
     steps.fake.get().memory += 1;
     steps.fake.get().readable = true;
     steps.fake.get().faults.blackening = true;
-    // A display that takes its time for the connectors.
-    let (sender, receiver) = channel();
-    steps.worker.events = sender;
-    let (answers, was_taken_back) = (Rc::new(receiver), Rc::new(Cell::new(false)));
-    let (inbox, seen) = (answers.clone(), was_taken_back.clone());
-    steps.fake.hook.replace(Some(Box::new(move || {
-        let answer = inbox.try_recv();
-        seen.set(seen.get() || matches!(answer, Ok(Event::ScreenTurned { worked: false, .. })));
-    })));
-    steps.after(500);
-    assert!(was_taken_back.get());
-    assert!(answers.try_recv().is_err());
+    assert!(steps.takes_back_before_the_end());
+}
+
+#[test]
+fn off_is_taken_back_before_another_console_gets_its_light() {
+    let mut steps = Steps::new();
+    steps.ask(false);
+    assert_eq!(steps.after(0), [(1, true)]);
+    // The shell does not know of it yet.
+    steps.fake.get().front = OTHER;
+    assert!(steps.takes_back_before_the_end());
+    assert!(steps.fake.get().panel_is_on);
 }
 
 #[test]
@@ -657,8 +673,12 @@ impl Ear {
                 }
                 line.clear();
             }
-            // A full trace is set aside, and a new one begins.
-            let now = std::fs::metadata(&self.trace).unwrap();
+            // A full trace is set aside, and a new one begins. For a moment
+            // there is none.
+            let Ok(now) = std::fs::metadata(&self.trace) else {
+                thread::yield_now();
+                continue;
+            };
             if now.ino() == self.file.get_ref().metadata().unwrap().ino() {
                 return;
             }
@@ -684,6 +704,9 @@ struct World {
     away: Cell<bool>,
     /// What the person wanted last, as far as the shell got the key.
     wanted: Cell<bool>,
+    is_insert_down: Cell<bool>,
+    /// The request of the screen for which the person wanted silence.
+    silenced: Cell<u64>,
 }
 
 impl World {
@@ -719,6 +742,8 @@ impl World {
             changed: Cell::new(false),
             away: Cell::new(false),
             wanted: Cell::new(true),
+            is_insert_down: Cell::new(false),
+            silenced: Cell::new(0),
         });
         let inside = Rc::downgrade(&world);
         let hook = move || {
@@ -790,10 +815,25 @@ impl World {
                 code: ESCAPE,
                 down: true,
             } if !self.away.get() => self.wanted.set(!self.wanted.get()),
+            Event::Key { code: INSERT, down } => self.is_insert_down.set(down),
             _ => {}
         }
+        let is_stop = matches!(
+            event,
+            Event::Key {
+                code: CONTROL,
+                down: true
+            }
+        ) && !self.is_insert_down.get()
+            && !self.away.get();
+        self.ear.borrow_mut().listen();
+        let before = self.ear.borrow().words.len();
         self.shell.borrow_mut().take(event);
         self.listen();
+        if is_stop {
+            self.silenced.set(self.computer().request.number);
+            assert_eq!(self.ear.borrow().words.len(), before, "no silence");
+        }
         true
     }
 
@@ -847,6 +887,7 @@ impl World {
         match self.below(16) {
             0 | 1 => self.press(&[INSERT, CONTROL, ESCAPE]),
             2 => self.press(&[CONTROL, ALT, F2]),
+            3 if self.below(4) == 0 => self.press(&[CONTROL]),
             3 => self.press(&[DOWN]),
             // The person at the other console, or somebody else.
             4 if self.computer().front != OWN => self.computer().going_to = Some(OWN),
@@ -896,8 +937,9 @@ impl World {
                 self.tick(Duration::from_secs(4) * (second as u32 - 7));
             }
         }
-        // "Screen off" waits until nothing else is being said.
-        self.press(&[CONTROL]);
+        // "Screen off" waits until nothing else is being said. This key ends
+        // the words, and has none of its own.
+        self.press(&[INSERT]);
         while self.deliver() {}
         *self.fake.hook.borrow_mut() = hook;
     }
@@ -914,12 +956,14 @@ impl World {
                 assert_ne!(said, Some(SCREEN_NOT_OFF));
             }
         } else {
-            assert!(
-                said == Some(OFF) || said == Some(SCREEN_NOT_OFF),
-                "{said:?}"
-            );
             assert!(said != Some(OFF) || is_dark, "called off, and it is not");
-            assert!(!is_healthy || said == Some(OFF), "off, and not called so");
+            if self.silenced.get() != computer.request.number {
+                assert!(
+                    said == Some(OFF) || said == Some(SCREEN_NOT_OFF),
+                    "{said:?}"
+                );
+                assert!(!is_healthy || said == Some(OFF), "off, and not called so");
+            }
         }
     }
 }
