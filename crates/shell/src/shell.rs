@@ -249,19 +249,27 @@ impl<M: Machine> Shell<M> {
         };
         // No place takes a secret yet. Once one does, its keys must not be traced.
         self.speaker.trace().key(&press.name());
-        self.speaker.stop();
         self.last_key = Instant::now();
         let reaction = self.session.press(&press);
+        if reaction.effect == Some(Effect::Pause) {
+            self.speaker.pause_or_go_on();
+            return ControlFlow::Continue(());
+        }
+        self.speaker.stop();
         if reaction.effect == Some(Effect::ShutDown) {
             // This is another try.
             self.notices.retain(|notice| *notice != SHUT_DOWN_FAILED);
+        }
+        if self.session.preferences().devices().wanted != self.devices.wanted {
+            // The device that answers has to open first.
+            self.speaker.sound_working();
         }
         self.follow_preferences();
         if let Some(words) = reaction.say {
             self.say(&words);
         }
         match reaction.effect {
-            None => self.keep_position(),
+            None | Some(Effect::Pause) => self.keep_position(),
             Some(Effect::Console(number)) => {
                 let words = match self.machine.show_console(number) {
                     Ok(()) => {
@@ -343,7 +351,10 @@ impl<M: Machine> Shell<M> {
         } else {
             self.speaker.say(&words, self.session.manner())
         };
-        let place = self.session.place();
+        let mut place = self.session.place();
+        if let Some(typed) = self.session.typed() {
+            place.name = format!("{}: {typed}", place.name);
+        }
         let cursor = self.session.cursor();
         let hints = self.session.hints();
         self.machine

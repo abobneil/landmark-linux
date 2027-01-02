@@ -24,6 +24,7 @@ const OTHER: &str = FakeSound::OTHER;
 const ESCAPE: u16 = 1;
 const ENTER: u16 = 28;
 const CONTROL: u16 = 29;
+const SHIFT: u16 = 42;
 const ALT: u16 = 56;
 const X: u16 = 45;
 const H: u16 = 35;
@@ -188,6 +189,12 @@ impl Rig<'_> {
         }
     }
 
+    /// Has something long said. Asking twice in a row would open Help.
+    fn ask_for_keys(&mut self) {
+        self.press(CONTROL);
+        self.press(F1);
+    }
+
     fn ends(&self) -> bool {
         self.shell.speaker().health() == Health::Broken
     }
@@ -197,7 +204,7 @@ impl Rig<'_> {
     fn lose_words(&mut self) {
         let count = self.texts("failed").len();
         self.sound.set(Device::RunsDryAfter(20));
-        self.press(F1);
+        self.ask_for_keys();
         self.until("loss", |rig| rig.texts("failed").len() > count);
         self.sound.set(Device::Playing);
     }
@@ -232,6 +239,39 @@ fn any_key_stops_speech() {
         drop(hold);
         rig.until("stop", |rig| rig.texts("cancelled").last() == Some(&words));
         assert!(!rig.texts("finished").contains(&words));
+    }
+}
+
+#[test]
+fn shift_holds_the_words_and_any_other_key_drops_them() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    for goes_on in [true, false] {
+        let hold = rig.sound.hold_words(BUFFER + 5);
+        rig.ask_for_keys();
+        let words = rig.texts("queued").last().unwrap().clone();
+        hold.wait();
+        rig.press(SHIFT);
+        drop(hold);
+        std::thread::sleep(Duration::from_millis(100));
+        let finished = |rig: &Rig| {
+            rig.texts("finished")
+                .iter()
+                .filter(|w| **w == words)
+                .count()
+        };
+        let before = usize::from(!goes_on);
+        assert_eq!(finished(&rig), before);
+        if goes_on {
+            rig.press(SHIFT);
+            rig.until("the rest", |rig| finished(rig) == before + 1);
+            assert!(rig.texts("cancelled").is_empty());
+        } else {
+            rig.press(DOWN);
+            rig.hears("Settings, 2 of 4");
+            assert_eq!(rig.texts("cancelled"), [words]);
+        }
     }
 }
 
@@ -567,7 +607,7 @@ fn goes_on_if_only_long_words_are_lost() {
     let mut rig = Rig::start(&folder, Device::RunsDryAfter(50), true);
     rig.hears(GREETING);
     for round in 1..=7 {
-        rig.press(F1);
+        rig.ask_for_keys();
         rig.until("loss", |rig| rig.texts("failed").len() == round);
         rig.settle();
         rig.hears(HERE);
@@ -655,7 +695,7 @@ fn says_long_words_to_the_end_after_a_loss() {
     rig.hears(GREETING);
     rig.lose_words();
     rig.settle();
-    rig.press(F1);
+    rig.ask_for_keys();
     let help = rig.texts("failed").remove(0);
     rig.hears(&help);
     assert!(!rig.ends());
@@ -667,7 +707,7 @@ fn waits_for_a_device_however_often_it_goes_away() {
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
     let mut hold = rig.sound.hold_words(BUFFER + 2);
-    rig.press(F1);
+    rig.ask_for_keys();
     for round in 1..=7 {
         hold.wait();
         rig.sound.set(Device::Absent);

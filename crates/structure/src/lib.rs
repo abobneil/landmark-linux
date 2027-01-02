@@ -105,6 +105,9 @@ pub enum Next {
     /// Let the person change the setting they chose. Its value is part of the
     /// name of the item.
     Change,
+    /// Carry out the command of the shell with this name, in the place where
+    /// the person was before they came to Help.
+    Command(String),
     /// Leave this place.
     Back,
     /// Turn the computer off.
@@ -118,4 +121,17 @@ pub trait App {
 
     /// The person pressed Enter on the item or field with this id.
     fn choose(&mut self, id: &str) -> Next;
+
+    /// For a list that shows only what fits the text typed so far: that text.
+    fn typed(&self) -> Option<&str> {
+        None
+    }
+
+    /// The person typed this in such a list.
+    fn type_character(&mut self, _character: char) {}
+
+    /// Takes the last character away and answers with it.
+    fn erase(&mut self) -> Option<char> {
+        None
+    }
 }

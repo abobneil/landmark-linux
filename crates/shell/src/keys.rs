@@ -119,6 +119,8 @@ impl Key {
 /// The signs that have a name of their own, from the most to the least often
 /// read out: those that carry meaning in a text first, those that only shape
 /// its sentences last. `settings::Punctuation` chooses how many.
+pub const SIGNS_WITH_MEANING: usize = 16;
+pub const SIGNS_BETWEEN_WORDS: usize = 11;
 pub const SIGNS: [(char, &str); 32] = [
     ('@', "at"),
     ('#', "number"),
@@ -179,6 +181,26 @@ pub struct Press {
 }
 
 impl Press {
+    /// The name as the person hears it: "Command Control Up".
+    pub fn spoken(&self) -> String {
+        let mut name = String::new();
+        for (held, word) in [
+            (self.command.is_some(), "Command "),
+            (self.control, "Control "),
+            (self.alt, "Alt "),
+            (self.shift, "Shift "),
+        ] {
+            if held {
+                name += word;
+            }
+        }
+        name + &self.key.spoken()
+    }
+
+    pub fn is_modifier(&self) -> bool {
+        matches!(self.key, Key::Control | Key::Alt | Key::Shift)
+    }
+
     /// The name in the speech trace: "down", "insert+control+up".
     pub fn name(&self) -> String {
         let mut name = String::new();

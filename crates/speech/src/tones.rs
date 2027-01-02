@@ -2,19 +2,27 @@
 
 use std::f32::consts::TAU;
 
-use crate::SAMPLE_RATE;
+use crate::{Manner, SAMPLE_RATE};
 
-/// Two rising notes: the computer has started and is about to speak.
-pub fn start() -> Vec<i16> {
-    let mut samples = note(523.25, 0.12, 0.3);
-    samples.extend(note(783.99, 0.18, 0.3));
+/// Two rising notes: the computer has started and is about to speak. They tell
+/// a person who set the volume too low that the computer is not dead, so they
+/// never get quieter than about a third of their normal loudness.
+pub fn start(volume: u32) -> Vec<i16> {
+    let loudness = 0.3 * part_of_normal(volume).max(0.33);
+    let mut samples = note(523.25, 0.12, loudness);
+    samples.extend(note(783.99, 0.18, loudness));
     samples
+}
+
+/// `Manner::volume` as a part of what it is at first.
+fn part_of_normal(volume: u32) -> f32 {
+    volume as f32 / Manner::default().volume as f32
 }
 
 /// One short, low and quiet note: the key was heard, and the answer takes a
 /// moment.
-pub fn working() -> Vec<i16> {
-    note(349.23, 0.09, 0.15)
+pub fn working(volume: u32) -> Vec<i16> {
+    note(349.23, 0.09, 0.15 * part_of_normal(volume).max(0.2))
 }
 
 /// One soft note that fades out. `loudness` is a part of the loudest possible.

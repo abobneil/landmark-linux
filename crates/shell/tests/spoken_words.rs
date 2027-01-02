@@ -5,7 +5,7 @@
 use headland_shell::keys::Keyboard;
 use headland_shell::preferences::Preferences;
 use headland_shell::session::{Effect, Reaction, Session};
-use headland_shell::settings::{RATE, Settings};
+use headland_shell::settings::{RATE, Settings, TypingEcho};
 use headland_speech::fake::{FakeSound, devices};
 
 const USUAL: &str = FakeSound::USUAL;
@@ -14,21 +14,26 @@ const OTHER: &str = FakeSound::OTHER;
 struct Person {
     keyboard: Keyboard,
     session: Session,
+    /// Whether keys only say what they do. Then every one of them speaks.
+    learning: bool,
 }
+
+const KEYS: [&str; 26] = [
+    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s",
+    "t", "u", "v", "w", "x", "y", "z",
+];
 
 /// Linux key codes, as a keyboard sends them.
 fn code(key: &str) -> u16 {
     match key {
         "escape" => 1,
         "1" => 2,
-        "r" => 19,
         "tab" => 15,
         "enter" => 28,
         "control" => 29,
-        "s" => 31,
-        "h" => 35,
-        "x" => 45,
-        "n" => 49,
+        "backspace" => 14,
+        "shift" => 42,
+        "space" => 57,
         "alt" => 56,
         "capslock" => 58,
         "f1" => 59,
@@ -41,7 +46,13 @@ fn code(key: &str) -> u16 {
         "end" => 107,
         "down" => 108,
         "insert" => 110,
-        other => panic!("no key code for {other}"),
+        letter => {
+            let rows = [(16, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")];
+            let place = rows
+                .iter()
+                .find_map(|(first, row)| Some(first + row.find(letter)?));
+            place.unwrap_or_else(|| panic!("no key code for {letter}")) as u16
+        }
     }
 }
 
@@ -63,6 +74,7 @@ impl Person {
         Self {
             keyboard: Keyboard::default(),
             session,
+            learning: false,
         }
     }
 
@@ -73,12 +85,18 @@ impl Person {
         let mut reaction = Reaction::default();
         for code in &codes {
             if let Some(press) = self.keyboard.change(*code, true) {
-                assert_eq!(reaction, Reaction::default(), "too early in {keys}");
+                let is_early = reaction != Reaction::default();
+                assert!(!is_early || self.learning, "too early in {keys}");
                 reaction = self.session.press(&press);
             }
         }
         for code in codes.iter().rev() {
             self.keyboard.change(*code, false);
+        }
+        match reaction.say.as_deref() {
+            Some(LEARN) => self.learning = true,
+            Some("Keyboard help off") => self.learning = false,
+            _ => {}
         }
         reaction
     }
@@ -130,10 +148,7 @@ fn places_that_are_not_built_say_so() {
         .press("down", "Bottom")
         .press("enter", "Nothing to choose here")
         .press("escape", "Launcher. Notes, 1 of 4.")
-        .press("end", "Shut down, 4 of 4")
-        .press("up", "Help, 3 of 4")
-        .press("enter", &format!("Help. {words}"))
-        .press("escape", "Launcher. Help, 3 of 4.")
+        .press("h", "Help, 3 of 4")
         .press(
             "escape",
             "Already in the first place. Launcher. Help, 3 of 4.",
@@ -284,7 +299,7 @@ fn a_change_is_kept_or_taken_back() {
         .press("down", &format!("200 words a minute. {KEEP}"))
         .press(
             "f1",
-            "Left or Right, lower or higher. Enter, keep. Escape, cancel.",
+            "Left or Right, lower or higher. Enter, keep. Escape, go back to the old value.",
         )
         .press("enter", "Kept. 200 words a minute.")
         .press("down", "Speech volume, 50 percent, 2 of 7")
@@ -370,6 +385,7 @@ fn asks_once_whether_a_new_sound_device_is_heard() {
     let mut person = Person {
         keyboard: Keyboard::default(),
         session: new(),
+        learning: false,
     };
     let words = format!("Headland. Launcher. Notes, 1 of 4. {QUESTION}");
     assert_eq!(person.session.greeting(), words);
@@ -448,6 +464,340 @@ fn speech_can_be_brought_back_without_hearing_anything() {
     );
 }
 
+const LAUNCHER_KEYS: &str = "Enter, open Notes. Up or Down, move. Home or End, first or last. \
+    A letter, next one that starts with it.";
+
+#[test]
+fn asking_twice_opens_help_and_escape_leads_back() {
+    Person::at_the_launcher()
+        .press("insert+h", LAUNCHER_KEYS)
+        .press("insert+h", "Help. Find a command, 1 of 5.")
+        .press("down", "Keys everywhere, 2 of 5")
+        .press("down", "Keys here, 3 of 5")
+        .press("down", "Learn the keyboard, 4 of 5")
+        .press("down", "Short guides, 5 of 5")
+        .press("escape", "Launcher. Notes, 1 of 4.")
+        // Not twice, with another key in between.
+        .press("f1", LAUNCHER_KEYS)
+        .press("down", "Settings, 2 of 4")
+        .press("up", "Notes, 1 of 4")
+        .press("f1", LAUNCHER_KEYS)
+        .press(
+            "enter",
+            "Notes. This is not built yet. Press Escape to go back.",
+        );
+
+    // From the middle of a change, which waits.
+    let mut person = Person::changing("Speech volume", "50 percent");
+    person.press("right", "55 percent");
+    person.react("f1");
+    person
+        .press("f1", "Help. Find a command, 1 of 5.")
+        .press("h", "Nothing starts with H")
+        .press("escape", "Settings. Speech volume, 55 percent, 2 of 7.")
+        .press("left", "50 percent")
+        .press("escape", "Back to 50 percent");
+}
+
+#[test]
+fn help_from_the_launcher() {
+    Person::at_the_launcher()
+        .press("h", "Help, 3 of 4")
+        .press("enter", "Help. Find a command, 1 of 5.")
+        .press(
+            "insert+tab",
+            "Help, list, opened from Launcher. Find a command, 1 of 5.",
+        )
+        .press("down", "Keys everywhere, 2 of 5")
+        .press(
+            "enter",
+            "Keys everywhere. Command key, Insert, or Caps Lock, 1 of 12.",
+        )
+        .press("down", "Stop speaking, Control, 2 of 12")
+        .press("down", "Pause, and go on, Shift, 3 of 12")
+        .press("down", "Where am I, Command Tab, 4 of 12")
+        .press("down", "What can I do here, Command H, or F1, 5 of 12")
+        .press("down", "Open Help, Command H twice, or F1 twice, 6 of 12")
+        .press("down", "Learn the keyboard, Command 1, 7 of 12")
+        .press("down", "Repeat last words, Command X, 8 of 12")
+        .press("down", "Faster, Command Control Up, 9 of 12")
+        .press("down", "Slower, Command Control Down, 10 of 12")
+        .press("down", "Undo speech changes, Command Control R, 11 of 12")
+        .press("down", "Text console, Control Alt F1 to F6, 12 of 12")
+        .press("escape", "Help. Keys everywhere, 2 of 5.")
+        .press("down", "Keys here, 3 of 5")
+        .press("enter", "Keys here. Open Help, Enter, 1 of 6.")
+        .press("escape", "Help. Keys here, 3 of 5.")
+        .press("escape", "Launcher. Help, 3 of 4.");
+}
+
+impl Person {
+    /// In the search for a command, after help was asked for in the launcher.
+    fn finding() -> Self {
+        let mut person = Self::at_the_launcher();
+        person.react("down");
+        person.react("insert+h");
+        person.react("insert+h");
+        person.press(
+            "enter",
+            "Find a command. Type to search. Command key, Insert, or Caps Lock, 1 of 18.",
+        );
+        person
+    }
+
+    fn type_keys(&mut self, keys: &str) -> &mut Self {
+        for key in keys.chars() {
+            self.react(if key == ' ' {
+                "space"
+            } else {
+                KEYS[KEYS.iter().position(|k| k.starts_with(key)).unwrap()]
+            });
+        }
+        self
+    }
+}
+
+#[test]
+fn finds_a_command_by_its_name_by_other_words_and_by_its_keys() {
+    let mut person = Person::finding();
+    person
+        .press("t", "T. Text console, Control Alt F1 to F6, 1 of 6.")
+        .press(
+            "backspace",
+            "T deleted. Command key, Insert, or Caps Lock, 1 of 18.",
+        )
+        .press("backspace", "Nothing to delete")
+        .press("q", "Q. Stop speaking, Control, 1 of 2.")
+        .press("down", "Faster, Command Control Up, 2 of 2")
+        .press(
+            "insert+tab",
+            "Find a command, list, opened from Help. Typed q. Faster, Command Control Up, 2 of 2.",
+        )
+        .press("q", "Q. Nothing found.")
+        .press("down", "Nothing found")
+        .press("enter", "Nothing to choose here")
+        .press(
+            "f1",
+            "Up or Down, move. Home or End, first or last. A letter, search. Backspace, delete the last letter. Escape, go back.",
+        );
+    for (typed, found) in [
+        ("undo", "Undo speech changes, Command Control R, 1 of 1"),
+        ("volume", "Undo speech changes, Command Control R, 1 of 1"),
+        ("caps x", "Repeat last words, Command X, 1 of 1"),
+        ("again", "Repeat last words, Command X, 1 of 1"),
+    ] {
+        let mut person = Person::finding();
+        person.type_keys(typed).press("home", found);
+    }
+}
+
+#[test]
+fn typing_is_echoed_as_the_person_wants() {
+    for (echo, letter, space) in [
+        (
+            "off",
+            "Undo speech changes, Command Control R, 1 of 1",
+            "Undo speech changes, Command Control R, 1 of 1",
+        ),
+        (
+            "words",
+            "Undo speech changes, Command Control R, 1 of 1",
+            "und. Undo speech changes, Command Control R, 1 of 1.",
+        ),
+        (
+            "characters and words",
+            "D. Undo speech changes, Command Control R, 1 of 1.",
+            "Space. und. Undo speech changes, Command Control R, 1 of 1.",
+        ),
+    ] {
+        let mut settings = Settings::default();
+        settings.typing_echo = TypingEcho::ALL
+            .iter()
+            .find(|(_, word)| *word == echo)
+            .unwrap()
+            .0;
+        let mut person = Person::with(settings);
+        person.type_keys("h");
+        person.react("enter");
+        person.react("enter");
+        person
+            .type_keys("un")
+            .press("d", letter)
+            .press("space", space);
+    }
+}
+
+#[test]
+fn a_command_from_help_is_carried_out_where_the_person_was() {
+    Person::finding()
+        .type_keys("where")
+        .press("enter", "Launcher, list. Settings, 2 of 4.");
+    Person::finding()
+        .type_keys("faster")
+        .press("enter", "200 words a minute")
+        .press("down", "Help, 3 of 4");
+    Person::finding()
+        .type_keys("next item")
+        .press("enter", "Help, 3 of 4");
+    Person::finding().type_keys("open settings").press(
+        "enter",
+        "Settings. Speech rate, 175 words a minute, 1 of 7.",
+    );
+    // Not the words of Help.
+    Person::finding().type_keys("repeat").press(
+        "enter",
+        "Enter, open Settings. Up or Down, move. Home or End, first or last. \
+         A letter, next one that starts with it.",
+    );
+    // These have nothing to act on from a list, and say so.
+    for (typed, words) in [
+        ("starts", "This works by pressing the letter itself"),
+        (
+            "command key",
+            "Hold Insert or Caps Lock, and press another key",
+        ),
+        ("stop", "Nothing is being said"),
+        ("pause", "Nothing is being said"),
+    ] {
+        Person::finding()
+            .type_keys(typed)
+            .press("enter", &format!("{words}. Launcher. Settings, 2 of 4."));
+    }
+    let mut person = Person::finding();
+    assert_eq!(
+        person.type_keys("terminal").react("enter").effect,
+        Some(Effect::Console(2))
+    );
+}
+
+const LEARN: &str = "Keyboard help on. Press a key to hear its use. Command 1 to exit.";
+
+#[test]
+fn learning_the_keyboard() {
+    Person::at_the_launcher()
+        .press("insert+1", LEARN)
+        .press("insert", "Insert. Command key.")
+        .press("control", "Control. Stop speaking.")
+        .press("shift", "Shift. Pause, and go on.")
+        .press("alt", "Alt")
+        .press("down", "Down. Next item.")
+        .press("enter", "Enter. Choose.")
+        .press("s", "S. Next item that starts with a letter.")
+        .press("left", "Left. Not used here. In a setting: Lower value.")
+        .press("tab", "Tab. Not used.")
+        .press("f1", "F1. What can I do here.")
+        .press("f1", "F1. What can I do here.")
+        .press("insert+tab", "Command Tab. Where am I.")
+        .press("insert+control+up", "Command Control Up. Faster.")
+        .press("control+alt+f2", "Control Alt F2. Text console.")
+        .press(
+            "escape",
+            "Escape. Go back. Press it again to leave keyboard help.",
+        )
+        .press("down", "Down. Next item.")
+        .press(
+            "escape",
+            "Escape. Go back. Press it again to leave keyboard help.",
+        )
+        .press("escape", "Keyboard help off")
+        // None of that did anything.
+        .press("insert+tab", "Launcher, list. Notes, 1 of 4.")
+        .press("insert+1", LEARN)
+        .press("insert+1", "Keyboard help off")
+        .press("insert+x", "Keyboard help off");
+
+    // From Help it starts where the person was before.
+    Person::finding()
+        .press("escape", "Help. Find a command, 1 of 5.")
+        .press("l", "Learn the keyboard, 4 of 5")
+        .press("enter", LEARN)
+        .press(
+            "escape",
+            "Escape. Go back. Press it again to leave keyboard help.",
+        )
+        .press("escape", "Keyboard help off")
+        .press("insert+tab", "Launcher, list. Settings, 2 of 4.");
+}
+
+#[test]
+fn every_key_says_something_while_learning() {
+    let mut person = Person::at_the_launcher();
+    person.press("insert+1", LEARN);
+    for code in (2..=250).filter(|code| *code != 1) {
+        let press = person.keyboard.change(code, true).unwrap();
+        assert!(person.session.press(&press).say.is_some(), "key {code}");
+        person.keyboard.change(code, false);
+    }
+}
+
+#[test]
+fn short_guides_name_the_keys_of_the_table() {
+    let mut person = Person::finding();
+    person
+        .press("escape", "Help. Find a command, 1 of 5.")
+        .press("end", "Short guides, 5 of 5")
+        .press("enter", "Short guides. Moving around, 1 of 3.")
+        .press(
+            "enter",
+            "Moving around. You are always in one place. Most places are lists.",
+        )
+        .press(
+            "down",
+            "Up and Down go through a list, and Enter chooses. \
+             A letter goes to the next item that starts with it.",
+        )
+        .press("down", "Escape goes back to the place before.")
+        .press(
+            "down",
+            "Command Tab says where you are. Command H says what you can do there.",
+        )
+        .press(
+            "down",
+            "Command means Insert or Caps Lock. Hold it down while you press the other keys.",
+        )
+        .press("escape", "Short guides. Moving around, 1 of 3.")
+        .press("down", "Listening, 2 of 3")
+        .press(
+            "enter",
+            "Listening. Any key stops what is being said. Control only stops it.",
+        )
+        .press("down", "Shift pauses. Press it again to go on from there.")
+        .press("down", "Command X says the last words again.")
+        .press(
+            "down",
+            "Command Control Up makes speech faster, and Command Control Down slower. \
+             The voice has more choices in Settings.",
+        )
+        .press("escape", "Short guides. Listening, 2 of 3.")
+        .press("down", "If you hear nothing, 3 of 3")
+        .press(
+            "enter",
+            "If you hear nothing. If you have just changed a setting, wait 10 seconds without a \
+             key. The old value comes back by itself.",
+        )
+        .press(
+            "down",
+            "Press Command Control R. This brings back the speech from before your last change. \
+             Press it again for the speech that Headland came with.",
+        )
+        .press(
+            "down",
+            "Check that your headphones, or the screen that plays the sound, are connected and \
+             on. Headland speaks as soon as they are.",
+        );
+}
+
+#[test]
+fn pause_is_for_the_speaker() {
+    let mut person = Person::at_the_launcher();
+    let pause = Reaction {
+        say: None,
+        effect: Some(Effect::Pause),
+    };
+    assert_eq!(person.react("shift"), pause);
+    person.press("insert+x", "Headland. Launcher. Notes, 1 of 4.");
+}
+
 #[test]
 fn keys_without_a_use_change_nothing() {
     Person::at_the_launcher()
@@ -508,6 +858,27 @@ fn a_failure_brings_the_person_back_to_the_same_place() {
         after_failure(&person.session.save()),
         "Settings. Speech volume, 50 percent, 2 of 7."
     );
+
+    // Help over a place, and the place under it.
+    person.react("f1");
+    person.react("f1");
+    person
+        .press("down", "Keys everywhere, 2 of 5")
+        .press(
+            "enter",
+            "Keys everywhere. Command key, Insert, or Caps Lock, 1 of 12.",
+        )
+        .press("down", "Stop speaking, Control, 2 of 12");
+    let mut back = session(Settings::default());
+    back.restore(&person.session.save());
+    assert_eq!(
+        back.arrive(),
+        "Keys everywhere. Stop speaking, Control, 2 of 12."
+    );
+    assert_eq!(back.save(), person.session.save());
+    person
+        .press("escape", "Help. Keys everywhere, 2 of 5.")
+        .press("escape", "Settings. Speech volume, 50 percent, 2 of 7.");
 
     // A question starts again on the answer that does nothing.
     person

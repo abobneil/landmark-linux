@@ -59,12 +59,13 @@ fn main() {
     if preferences.is_device_chosen() && saved.did_hang(preferences.device()) {
         preferences.drop_device();
     }
+    let volume = preferences.now().volume;
     let sound_events = events.clone();
     let speaker = Speaker::start(
         || Espeak::load(VOICE).expect("no voice"),
         AlsaSound::new,
         preferences.devices(),
-        tones::start,
+        move || tones::start(volume),
         open_trace(),
         move |returned| {
             let _ = sound_events.send(Event::SoundReturned(returned));

@@ -7,6 +7,7 @@
 use headland_structure::{Content, Place};
 
 use crate::keys::{Key, Press};
+use crate::spoken::sentences;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -17,6 +18,8 @@ pub enum Action {
     Last,
     JumpTo(char),
     Back,
+    Type(char),
+    Erase,
 
     Less,
     More,
@@ -25,8 +28,11 @@ pub enum Action {
 
     CommandKey,
     Stop,
+    Pause,
     WhereAmI,
     WhatCanIDo,
+    Help,
+    LearnKeys,
     Repeat,
     Faster,
     Slower,
@@ -51,6 +57,8 @@ pub struct Request {
 pub enum Scope {
     List,
     Document,
+    /// A list that shows what fits the text typed so far.
+    Search,
     /// Changing a setting.
     Value,
 }
@@ -67,8 +75,10 @@ impl Scope {
 const LIST: &[Scope] = &[Scope::List];
 const DOCUMENT: &[Scope] = &[Scope::Document];
 const VALUE: &[Scope] = &[Scope::Value];
-const PLACES: &[Scope] = &[Scope::List, Scope::Document];
-const EVERYWHERE: &[Scope] = &[Scope::List, Scope::Document, Scope::Value];
+const SEARCH: &[Scope] = &[Scope::Search];
+const LISTS: &[Scope] = &[Scope::List, Scope::Search];
+const PLACES: &[Scope] = &[Scope::List, Scope::Search, Scope::Document];
+pub const EVERYWHERE: &[Scope] = &[Scope::List, Scope::Search, Scope::Document, Scope::Value];
 
 pub struct Command {
     /// Of a command with a letter or a number, this is an example.
@@ -79,13 +89,19 @@ pub struct Command {
     /// The same for "what can I do here", where neighbours with the same words
     /// are said together: "Up or Down, move".
     hint: &'static str,
+    /// Other words that people may look for it with.
+    also: &'static str,
     scopes: &'static [Scope],
 }
 
 pub enum Keys {
     One(Hold, Key),
+    /// The same key twice in a row. `Session` looks after that.
+    Twice(Hold, Key),
     /// Any letter or digit.
     Letter,
+    /// Anything that can be typed.
+    Typing,
     /// Control, Alt and one of F1 to F6.
     Console,
 }
@@ -101,11 +117,14 @@ pub enum Hold {
 use Hold::{Command as Cmd, CommandControl as CmdCtrl, Nothing as Plain};
 use Keys::One;
 
-const fn command(
+/// A row of the table: the action, its keys, its name, its hint, other words to
+/// find it with, and where it works.
+const fn row(
     action: Action,
     keys: &'static [Keys],
     name: &'static str,
     hint: &'static str,
+    also: &'static str,
     scopes: &'static [Scope],
 ) -> Command {
     Command {
@@ -113,181 +132,73 @@ const fn command(
         keys,
         name,
         hint,
+        also,
         scopes,
     }
 }
 
 /// In the order in which they are said, most useful first.
+#[rustfmt::skip]
 pub static COMMANDS: &[Command] = &[
     // The hint is what the place says that Enter does.
-    command(
-        Action::Choose,
-        &[One(Plain, Key::Enter)],
-        "Choose",
-        "",
-        PLACES,
-    ),
-    command(
-        Action::Previous,
-        &[One(Plain, Key::Up)],
-        "Previous item",
-        "move",
-        LIST,
-    ),
-    command(
-        Action::Next,
-        &[One(Plain, Key::Down)],
-        "Next item",
-        "move",
-        LIST,
-    ),
-    command(
-        Action::First,
-        &[One(Plain, Key::Home)],
-        "First item",
-        "first or last",
-        LIST,
-    ),
-    command(
-        Action::Last,
-        &[One(Plain, Key::End)],
-        "Last item",
-        "first or last",
-        LIST,
-    ),
-    command(
-        Action::JumpTo('a'),
-        &[Keys::Letter],
-        "Next item that starts with it",
-        "next one that starts with it",
-        LIST,
-    ),
-    command(
-        Action::Previous,
-        &[One(Plain, Key::Up)],
-        "Previous paragraph",
-        "previous or next paragraph",
-        DOCUMENT,
-    ),
-    command(
-        Action::Next,
-        &[One(Plain, Key::Down)],
-        "Next paragraph",
-        "previous or next paragraph",
-        DOCUMENT,
-    ),
-    command(
-        Action::First,
-        &[One(Plain, Key::Home)],
-        "First paragraph",
-        "first or last paragraph",
-        DOCUMENT,
-    ),
-    command(
-        Action::Last,
-        &[One(Plain, Key::End)],
-        "Last paragraph",
-        "first or last paragraph",
-        DOCUMENT,
-    ),
-    command(
-        Action::Back,
-        &[One(Plain, Key::Escape)],
-        "Go back",
-        "go back",
-        PLACES,
-    ),
-    command(
-        Action::Less,
-        &[One(Plain, Key::Left)],
-        "Lower value",
-        "lower or higher",
-        VALUE,
-    ),
-    command(
-        Action::More,
-        &[One(Plain, Key::Right)],
-        "Higher value",
-        "lower or higher",
-        VALUE,
-    ),
-    command(
-        Action::Keep,
-        &[One(Plain, Key::Enter)],
-        "Keep",
-        "keep",
-        VALUE,
-    ),
-    command(
-        Action::Cancel,
-        &[One(Plain, Key::Escape)],
-        "Cancel",
-        "cancel",
-        VALUE,
-    ),
-    command(
-        Action::CommandKey,
-        &[One(Plain, Key::Insert), One(Plain, Key::CapsLock)],
-        "Command key, held with another key",
-        "",
-        EVERYWHERE,
-    ),
-    command(
-        Action::Stop,
-        &[One(Plain, Key::Control)],
-        "Stop speaking",
-        "",
-        EVERYWHERE,
-    ),
-    command(
-        Action::WhereAmI,
-        &[One(Cmd, Key::Tab)],
-        "Where am I",
-        "",
-        EVERYWHERE,
-    ),
-    command(
-        Action::WhatCanIDo,
-        &[One(Cmd, Key::Character('h')), One(Plain, Key::Function(1))],
-        "What can I do here",
-        "",
-        EVERYWHERE,
-    ),
-    command(
-        Action::Repeat,
-        &[One(Cmd, Key::Character('x'))],
-        "Repeat last words",
-        "",
-        EVERYWHERE,
-    ),
-    command(
-        Action::Faster,
-        &[One(CmdCtrl, Key::Up)],
-        "Faster",
-        "",
-        EVERYWHERE,
-    ),
-    command(
-        Action::Slower,
-        &[One(CmdCtrl, Key::Down)],
-        "Slower",
-        "",
-        EVERYWHERE,
-    ),
-    command(
-        Action::RestoreSpeech,
-        &[One(CmdCtrl, Key::Character('r'))],
-        "Undo speech changes",
-        "",
-        EVERYWHERE,
-    ),
-    command(
-        Action::Console(2),
-        &[Keys::Console],
-        "Text console",
-        "",
-        EVERYWHERE,
-    ),
+    row(Action::Choose, &[One(Plain, Key::Enter)],
+        "Choose", "", "open select ok press click", PLACES),
+    row(Action::Previous, &[One(Plain, Key::Up)],
+        "Previous item", "move", "back before above", LISTS),
+    row(Action::Next, &[One(Plain, Key::Down)],
+        "Next item", "move", "forward after below", LISTS),
+    row(Action::First, &[One(Plain, Key::Home)],
+        "First item", "first or last", "top start beginning", LISTS),
+    row(Action::Last, &[One(Plain, Key::End)],
+        "Last item", "first or last", "bottom end", LISTS),
+    row(Action::JumpTo('a'), &[Keys::Letter],
+        "Next item that starts with a letter", "next one that starts with it", "jump find search first", LIST),
+    row(Action::Type('a'), &[Keys::Typing],
+        "Type to search", "search", "find filter", SEARCH),
+    row(Action::Erase, &[One(Plain, Key::Backspace)],
+        "Delete the last letter", "delete the last letter", "erase correct remove", SEARCH),
+    row(Action::Previous, &[One(Plain, Key::Up)],
+        "Previous paragraph", "previous or next paragraph", "back before above read", DOCUMENT),
+    row(Action::Next, &[One(Plain, Key::Down)],
+        "Next paragraph", "previous or next paragraph", "forward after below read", DOCUMENT),
+    row(Action::First, &[One(Plain, Key::Home)],
+        "First paragraph", "first or last paragraph", "top start beginning", DOCUMENT),
+    row(Action::Last, &[One(Plain, Key::End)],
+        "Last paragraph", "first or last paragraph", "bottom end", DOCUMENT),
+    row(Action::Back, &[One(Plain, Key::Escape)],
+        "Go back", "go back", "close leave exit cancel", PLACES),
+    row(Action::Less, &[One(Plain, Key::Left)],
+        "Lower value", "lower or higher", "less decrease previous", VALUE),
+    row(Action::More, &[One(Plain, Key::Right)],
+        "Higher value", "lower or higher", "more increase next", VALUE),
+    row(Action::Keep, &[One(Plain, Key::Enter)],
+        "Keep this value", "keep", "save ok accept", VALUE),
+    row(Action::Cancel, &[One(Plain, Key::Escape)],
+        "Go back to the old value", "go back to the old value", "cancel undo leave", VALUE),
+    row(Action::CommandKey, &[One(Plain, Key::Insert), One(Plain, Key::CapsLock)],
+        "Command key", "", "modifier nvda jaws", EVERYWHERE),
+    row(Action::Stop, &[One(Plain, Key::Control)],
+        "Stop speaking", "", "quiet silence shut up interrupt", EVERYWHERE),
+    row(Action::Pause, &[One(Plain, Key::Shift)],
+        "Pause, and go on", "", "resume continue wait hold", EVERYWHERE),
+    row(Action::WhereAmI, &[One(Cmd, Key::Tab)],
+        "Where am I", "", "title focus position place location", EVERYWHERE),
+    row(Action::WhatCanIDo, &[One(Cmd, Key::Character('h')), One(Plain, Key::Function(1))],
+        "What can I do here", "", "keys help shortcuts hints", EVERYWHERE),
+    row(Action::Help, &[Keys::Twice(Cmd, Key::Character('h')), Keys::Twice(Plain, Key::Function(1))],
+        "Open Help", "", "manual guide support commands", EVERYWHERE),
+    row(Action::LearnKeys, &[One(Cmd, Key::Character('1'))],
+        "Learn the keyboard", "", "input help practice describe teach", EVERYWHERE),
+    row(Action::Repeat, &[One(Cmd, Key::Character('x'))],
+        "Repeat last words", "", "again say what", EVERYWHERE),
+    row(Action::Faster, &[One(CmdCtrl, Key::Up)],
+        "Faster", "", "speed rate quick speech voice", EVERYWHERE),
+    row(Action::Slower, &[One(CmdCtrl, Key::Down)],
+        "Slower", "", "speed rate slow speech voice", EVERYWHERE),
+    row(Action::RestoreSpeech, &[One(CmdCtrl, Key::Character('r'))],
+        "Undo speech changes", "", "restore revert reset voice volume rate sound", EVERYWHERE),
+    row(Action::Console(2), &[Keys::Console],
+        "Text console", "", "terminal command line login linux", EVERYWHERE),
 ];
 
 /// The command for a key press in this scope, and what it asks for.
@@ -313,6 +224,10 @@ impl Keys {
             (Self::Letter, Key::Character(letter)) => {
                 (held == Plain.held() && letter.is_alphanumeric()).then_some(Action::JumpTo(letter))
             }
+            (Self::Typing, Key::Character(character)) => {
+                (held == Plain.held()).then_some(Action::Type(character))
+            }
+            (Self::Typing, Key::Space) => (held == Plain.held()).then_some(Action::Type(' ')),
             (Self::Console, Key::Function(number @ 1..=6)) => {
                 (held == (false, true, true)).then_some(Action::Console(number))
             }
@@ -330,7 +245,8 @@ impl Keys {
                 };
                 format!("{held}{}", key.spoken())
             }
-            Self::Letter => "A letter".into(),
+            Self::Twice(hold, key) => format!("{} twice", One(*hold, *key).spoken()),
+            Self::Letter | Self::Typing => "A letter".into(),
             Self::Console => "Control Alt F1 to F6".into(),
         }
     }
@@ -344,10 +260,79 @@ impl Hold {
 }
 
 impl Command {
+    pub fn is_in(&self, scope: Scope) -> bool {
+        self.scopes.contains(&scope)
+    }
+
+    pub fn is_everywhere(&self) -> bool {
+        self.scopes.len() == EVERYWHERE.len()
+    }
+
+    /// Whether it needs a letter with it, and cannot be chosen from a list.
+    pub fn needs_letter(&self) -> bool {
+        matches!(self.keys, [Keys::Letter | Keys::Typing])
+    }
+
     /// "Command H, or F1".
     pub fn spoken_keys(&self) -> String {
         let keys: Vec<String> = self.keys.iter().map(Keys::spoken).collect();
         keys.join(", or ")
+    }
+
+    /// "Command H".
+    pub fn first_keys(&self) -> String {
+        self.keys[0].spoken()
+    }
+
+    /// All words to find it with. Command stands for two keys, and people look
+    /// for these as well.
+    pub fn search_words(&self) -> String {
+        let keys = self.spoken_keys();
+        let both = if keys.contains("Command") {
+            "Insert Caps Lock"
+        } else {
+            ""
+        };
+        format!("{} {} {keys} {both}", self.name, self.also)
+    }
+}
+
+impl Action {
+    /// The first command in the table for it.
+    pub fn command(self) -> &'static Command {
+        let found = COMMANDS.iter().find(|command| command.action == self);
+        found.expect("every action is in the table")
+    }
+}
+
+/// The command with this name.
+pub fn named(name: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|command| command.name == name)
+}
+
+/// What a key press does, for a person who learns the keyboard.
+pub fn describe(press: &Press, scope: Scope) -> String {
+    let keys = press.spoken();
+    if let Some((command, _)) = find(press, scope) {
+        return sentences(&[&keys, command.name]);
+    }
+    let elsewhere = EVERYWHERE
+        .iter()
+        .find_map(|other| Some((other, find(press, *other)?.0)));
+    match elsewhere {
+        Some((other, command)) => {
+            let place = match other {
+                Scope::List => "a list",
+                Scope::Search => "a search",
+                Scope::Document => "a text",
+                Scope::Value => "a setting",
+            };
+            let there = format!("In {place}: {}", command.name);
+            sentences(&[&keys, "Not used here", &there])
+        }
+        // The person is on the way to a combination.
+        None if press.is_modifier() => keys,
+        None => sentences(&[&keys, "Not used"]),
     }
 }
 
@@ -387,6 +372,14 @@ pub fn hints(scope: Scope, enter: Option<&str>, can_go_back: bool) -> Vec<Hint> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_are_unique() {
+        for (index, command) in COMMANDS.iter().enumerate() {
+            let first = COMMANDS.iter().position(|other| other.name == command.name);
+            assert_eq!(first, Some(index), "{}", command.name);
+        }
+    }
 
     #[test]
     fn no_key_has_two_uses_in_one_place() {

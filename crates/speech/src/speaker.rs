@@ -39,6 +39,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use std::vec::IntoIter;
 
 use crate::output::{Output, PIECE, Report};
 use crate::progress::{Ahead, Progress};
@@ -112,6 +113,8 @@ pub struct Speaker {
     shared: Arc<Shared>,
     last_id: u64,
     generation: u64,
+    /// Of the last words.
+    volume: u32,
 }
 
 struct Shared {
@@ -121,8 +124,10 @@ struct Shared {
     /// Utterances up to this id are over.
     done_up_to: AtomicU64,
     voice_loaded: AtomicBool,
-    /// Which piece of the sound for work comes next, while it is wanted.
-    working: Mutex<Option<usize>>,
+    /// Whether the words wait until the person wants to go on.
+    paused: AtomicBool,
+    /// The sound for work, while it is wanted.
+    working: Mutex<Option<IntoIter<i16>>>,
     /// How many announcements have failed in a row.
     failures: AtomicU32,
     device: Arc<Report>,
@@ -150,6 +155,7 @@ impl Speaker {
             stopped_up_to: AtomicU64::new(last_id),
             done_up_to: AtomicU64::new(last_id),
             voice_loaded: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
             working: Mutex::default(),
             failures: AtomicU32::new(0),
             device: Arc::default(),
@@ -179,6 +185,7 @@ impl Speaker {
             shared,
             last_id,
             generation: 0,
+            volume: Manner::default().volume,
         }
     }
 
@@ -189,7 +196,9 @@ impl Speaker {
     /// Queues words behind anything that is still to be said. The answer tells
     /// at any time how far the device has played them.
     pub fn say(&mut self, text: &str, manner: Manner) -> Arc<Progress> {
+        self.shared.paused.store(false, Ordering::Release);
         self.last_id += 1;
+        self.volume = manner.volume;
         self.shared
             .trace
             .speech(SpeechEvent::Queued, self.last_id, text);
@@ -219,13 +228,26 @@ impl Speaker {
 
     /// Makes a short sound that says: the key was heard, and the answer takes
     /// a moment. Words and `stop` cut it short, and if the device is not there
-    /// it is not made up for.
+    /// it is not made up for. If another device is chosen next, the one before
+    /// still plays it.
     pub fn sound_working(&self) {
-        *self.shared.working.lock().unwrap() = Some(0);
+        let sound = tones::working(self.volume);
+        *self.shared.working.lock().unwrap() = Some(sound.into_iter());
+    }
+
+    /// Holds the words that are being said, or goes on with them. Does nothing
+    /// if nothing is being said. New words and `stop` end a pause.
+    pub fn pause_or_go_on(&self) {
+        let over = self.shared.done_up_to.load(Ordering::Acquire);
+        let stopped = self.shared.stopped_up_to.load(Ordering::Acquire);
+        if over.max(stopped) < self.last_id {
+            self.shared.paused.fetch_xor(true, Ordering::AcqRel);
+        }
     }
 
     /// Silences everything said so far. Returns at once.
     pub fn stop(&self) {
+        self.shared.paused.store(false, Ordering::Release);
         *self.shared.working.lock().unwrap() = None;
         self.shared
             .stopped_up_to
@@ -273,7 +295,6 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
     /// `before` is the id of the last utterance before the first one.
     fn run<V: Voice>(&mut self, loading: JoinHandle<V>, first_sound: &[i16], before: u64) {
         let mut first_sound = first_sound.chunks(PIECE);
-        let working = tones::working();
         let mut loading = Some(loading);
         let mut voice = None;
         loop {
@@ -286,6 +307,10 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
                     Ok(Message::Say(job)) => self.queue.push_back(job),
                     Ok(Message::Use(devices)) => {
                         self.devices = devices;
+                        while self.output.is_ready()
+                            && let Some(piece) = self.next_piece()
+                            && self.output.idle(&piece).is_ok()
+                        {}
                         self.change_device(false);
                     }
                     Err(TryRecvError::Empty) => break,
@@ -310,8 +335,8 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
                 self.say(voice, &job);
                 self.last_played = Instant::now();
                 continue;
-            } else if let Some(piece) = self.next_piece(&working) {
-                self.output.idle(piece)
+            } else if let Some(piece) = self.next_piece() {
+                self.output.idle(&piece)
             } else {
                 self.output.fade_out();
                 self.output.idle(&[0; PIECE])
@@ -336,11 +361,14 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
     }
 
     /// Of the sound for work, if it is wanted.
-    fn next_piece<'a>(&self, sound: &'a [i16]) -> Option<&'a [i16]> {
-        let mut next = self.shared.working.lock().unwrap();
-        let piece = sound.chunks(PIECE).nth((*next)?);
-        *next = piece.and(next.map(|next| next + 1));
-        piece
+    fn next_piece(&self) -> Option<[i16; PIECE]> {
+        let mut working = self.shared.working.lock().unwrap();
+        let left = working.as_mut()?;
+        if left.len() == 0 {
+            *working = None;
+            return None;
+        }
+        Some(std::array::from_fn(|_| left.next().unwrap_or(0)))
     }
 
     /// Takes words out of the queue that were stopped or that belong to a
@@ -386,7 +414,11 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
             }
             for piece in samples.chunks(PIECE) {
                 self.unless_stopped(job)?;
-                played = self.output.play(piece);
+                played = self.hold_while_paused(job);
+                if played.is_ok() {
+                    self.unless_stopped(job)?;
+                    played = self.output.play(piece);
+                }
                 if played.is_err() {
                     return ControlFlow::Break(());
                 }
@@ -431,6 +463,16 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
         }
     }
 
+    /// Plays silence, so that the device is ready when the words go on.
+    fn hold_while_paused(&mut self, job: &Job) -> Result<(), NoSound> {
+        while self.shared.paused.load(Ordering::Acquire) && !self.is_stopped(job) {
+            self.output.fade_out();
+            self.output.play(&[0; PIECE])?;
+            self.ahead.played(self.output.played(), &job.progress);
+        }
+        Ok(())
+    }
+
     /// Sends silence behind the last words until nothing but that silence is
     /// waiting in the device. One piece more pushes out what a converter in
     /// front of the device may hold back without counting it.
@@ -464,7 +506,7 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fake::{Device, FakeSound, FakeVoice, TempFolder};
+    use crate::fake::{Device, FakeSound, FakeVoice, LETTER, TempFolder};
 
     struct Rig {
         speaker: Speaker,
@@ -781,7 +823,7 @@ mod tests {
         let rig = Rig::new(Device::Playing);
         until("voice", || rig.health() == Health::Working);
         rig.speaker.sound_working();
-        let sound: Vec<i16> = tones::working().into_iter().filter(|s| *s != 0).collect();
+        let sound: Vec<i16> = tones::working(50).into_iter().filter(|s| *s != 0).collect();
         until("sound", || rig.sound.heard_samples().len() >= sound.len());
         a_while();
         assert!(rig.sound.heard_samples().starts_with(&sound));
@@ -914,6 +956,8 @@ mod tests {
         let mut rig = Rig::new(Device::Playing);
         rig.speaker.say("a", Manner::default());
         rig.speaker.wait(LONG);
+        // The one before answers the key at once.
+        rig.speaker.sound_working();
         rig.speaker.use_devices(Devices {
             wanted: FakeSound::OTHER.into(),
             safe: FakeSound::USUAL.into(),
@@ -922,6 +966,9 @@ mod tests {
         let returned = rig.returns.lock().unwrap()[0];
         assert!(!returned.on_safe_device);
         assert_eq!(rig.sound.name(), FakeSound::OTHER);
+        // Except for what was still in it, which is the end of the fading note.
+        let note = tones::working(50).len();
+        assert!(rig.sound.heard_samples().len() > note * 3 / 10);
         rig.speaker.returned(returned.generation);
         rig.speaker.say("b", Manner::default());
         rig.speaker.wait(LONG);
@@ -1012,6 +1059,51 @@ mod tests {
             rig.speaker.wait(LONG);
             assert!(progress.is_over() && !progress.was_heard());
             assert!(progress.reached() <= word + 4, "{taken} pieces taken");
+        }
+    }
+
+    #[test]
+    fn a_pause_holds_the_words_until_the_person_goes_on() {
+        let mut rig = Rig::new(Device::Playing);
+        let words = format!("{WORDS} {}", "x".repeat(40));
+        // Nothing is being said, so there is nothing to hold.
+        rig.speaker.pause_or_go_on();
+        rig.speaker.say("a", Manner::default());
+        rig.speaker.wait(LONG);
+
+        let hold = rig.sound.hold_words(14);
+        let progress = rig.speaker.say(&words, Manner::default());
+        hold.wait();
+        rig.speaker.pause_or_go_on();
+        drop(hold);
+        a_while();
+        let heard = rig.sound.heard();
+        a_while();
+        assert_eq!(rig.sound.heard(), heard);
+        assert!(!progress.is_over() && progress.reached() == 12);
+        assert_eq!(rig.health(), Health::Working);
+        rig.speaker.pause_or_go_on();
+        rig.speaker.wait(LONG);
+        assert!(progress.was_heard());
+        // Each letter came once.
+        let letters = words.len() * LETTER;
+        let (fade, all) = (PIECE, rig.sound.heard_samples().len() - LETTER);
+        assert!((letters..letters + fade).contains(&all), "{all}");
+
+        // A stop and new words end a pause.
+        for stop in [true, false] {
+            let hold = rig.sound.hold_words(5);
+            rig.speaker.say(&words, Manner::default());
+            hold.wait();
+            rig.speaker.pause_or_go_on();
+            drop(hold);
+            a_while();
+            if stop {
+                rig.speaker.stop();
+            }
+            assert!(rig.speaker.say("b", Manner::default()).reached() == 0);
+            rig.speaker.wait(LONG);
+            assert!(rig.sound.heard().ends_with('b'));
         }
     }
 

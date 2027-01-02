@@ -104,6 +104,7 @@ impl<S: Sound, F: FnMut(Returned)> Output<S, F> {
         self.is_safe_one = is_safe_one;
         self.given = 0;
         self.waiting = 0;
+        self.last_sample = 0;
         self.ready = false;
         self.generation += 1;
     }

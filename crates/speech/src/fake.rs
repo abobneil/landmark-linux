@@ -44,7 +44,7 @@ impl Drop for TempFolder {
 }
 
 /// The fake voice makes this many samples for each letter.
-const LETTER: usize = SAMPLE_RATE as usize / 200;
+pub const LETTER: usize = SAMPLE_RATE as usize / 200;
 
 /// "Speaks" each byte as one value, after some silence.
 pub struct FakeVoice;

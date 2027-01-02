@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use headland_structure::{App, Content, Control, Field, Item, Next, Place};
 
+use crate::commands::Action;
 use crate::preferences::Preferences;
 
 /// The settings, for the shell and for the place that shows them.
@@ -39,7 +40,7 @@ impl App for Launcher {
         Next::Open(match id {
             "notes" => Box::new(NotBuilt("Notes")),
             "settings" => Box::new(SettingsList(self.preferences.clone())),
-            "help" => Box::new(NotBuilt("Help")),
+            "help" => return Next::Command(Action::Help.command().name.into()),
             _ => Box::new(ShutDown),
         })
     }
