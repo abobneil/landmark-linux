@@ -26,6 +26,14 @@ pub fn sentences(phrases: &[&str]) -> String {
     out
 }
 
+/// The same for two, of which one or both may be empty.
+pub fn both(first: &str, second: &str) -> String {
+    match (first, second) {
+        ("", only) | (only, "") => only.into(),
+        _ => sentences(&[first, second]),
+    }
+}
+
 pub fn join(phrases: &[String]) -> String {
     sentences(&phrases.iter().map(String::as_str).collect::<Vec<_>>())
 }

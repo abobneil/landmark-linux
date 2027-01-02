@@ -925,7 +925,6 @@ fn screen_off_and_on() {
     turn(&mut person, false);
     person.press("insert+tab", "Launcher, list. Notes, 1 of 4.");
     assert_eq!(person.session.screen_turned(false, true), "Screen off");
-    person.press("insert+x", "Screen off");
     person.press("insert+tab", "Launcher, list. Notes, 1 of 4. Screen off.");
 
     turn(&mut person, true);

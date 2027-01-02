@@ -93,7 +93,7 @@ fn main() {
     if only_check {
         preferences.device_was_heard();
         let session = Session::new(preferences, 1);
-        let keeper = Keeper::new(None, || {});
+        let keeper = Keeper::new(None, |_| {});
         let shell = Shell::start(session, speaker, NoConsole, saved, keeper, true);
         shell.speaker().wait(Duration::from_secs(15));
         exit(i32::from(!shell.was_heard()));
@@ -107,8 +107,8 @@ fn main() {
     session.screen_starts(screen_on);
     session.set_captions(env::var_os("HEADLAND_CAPTIONS").is_some_and(|when| when == "always"));
     let save_events = events.clone();
-    let keeper = Keeper::new(state.as_deref(), move || {
-        let _ = save_events.send(Event::NotSaved);
+    let keeper = Keeper::new(state.as_deref(), move |worked| {
+        let _ = save_events.send(Event::SettingsSaved { worked });
     });
     thread::spawn(move || {
         let error = console::read_input(number, in_front, &events).unwrap_err();

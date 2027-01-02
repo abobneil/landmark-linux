@@ -115,8 +115,8 @@ impl<'a> Rig<'a> {
             preferences.drop_device();
         }
         let save_events = send.clone();
-        let keeper = Keeper::new(Some(folder), move || {
-            let _ = save_events.send(Event::NotSaved);
+        let keeper = Keeper::new(Some(folder), move |worked| {
+            let _ = save_events.send(Event::SettingsSaved { worked });
         });
         let speaker = Speaker::start(
             vec![FakeVoice::load()],
@@ -179,7 +179,17 @@ impl<'a> Rig<'a> {
             rig.shell.speaker().health() == Health::NoDevice
         });
         self.sound.set(Device::Playing);
-        self.returns.recv_timeout(Duration::from_secs(5)).unwrap()
+        self.sound_returns()
+    }
+
+    /// Waits until there is sound again. The shell does not know it yet.
+    fn sound_returns(&mut self) -> Event {
+        loop {
+            match self.returns.recv_timeout(Duration::from_secs(5)).unwrap() {
+                event @ Event::SoundReturned(_) => return event,
+                other => self.take(other),
+            }
+        }
     }
 
     fn hears(&self, words: &str) {
@@ -418,6 +428,7 @@ fn comes_back_after_a_failure_and_says_so() {
     let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.press(DOWN);
+    rig.hears("Settings, 2 of 4");
     drop(rig);
     let rig = Rig::start(&folder, Device::Playing, true);
     rig.hears("Headland restarted. Launcher. Settings, 2 of 4.");
@@ -429,9 +440,7 @@ fn says_that_it_was_restarted_until_it_was_heard() {
     drop(Rig::start(&folder, Device::Playing, true));
     std::fs::write(folder.join("position"), "settings").unwrap();
     // The person is at another console, and comes back while there is no sound.
-    let mut rig = Rig::start(&folder, Device::Playing, false);
-    rig.hears(ELSEWHERE);
-    rig.sound.set(Device::Absent);
+    let mut rig = Rig::start(&folder, Device::Absent, false);
     rig.until("loss", |rig| {
         rig.shell.speaker().health() == Health::NoDevice
     });
@@ -439,7 +448,7 @@ fn says_that_it_was_restarted_until_it_was_heard() {
     rig.press(DOWN);
     rig.sound.set(Device::Playing);
     rig.settle();
-    rig.hears("Headland restarted. Launcher, list. Help, 3 of 4.");
+    rig.hears("Help, 3 of 4. Headland restarted.");
     rig.press(DOWN);
     rig.hears("Shut down, 4 of 4");
 }
@@ -628,7 +637,7 @@ fn a_key_does_not_hide_that_shutting_down_failed() {
     let mut rig = after_failed_shut_down(&folder);
     rig.press(DOWN);
     rig.sound.set(Device::Playing);
-    rig.hears("Shutting down failed. Help, 3 of 4");
+    rig.hears("Help, 3 of 4. Shutting down failed.");
     rig.press(DOWN);
     rig.hears("Shut down, 4 of 4");
 }
@@ -741,7 +750,7 @@ fn all_is_well_as_soon_as_a_broken_device_plays_again() {
         rig.press(DOWN);
     }
     rig.sound.set(Device::Playing);
-    let returned = rig.returns.recv_timeout(Duration::from_secs(5)).unwrap();
+    let returned = rig.sound_returns();
     rig.until("answer", |rig| {
         rig.shell.speaker().health() == Health::Working
     });
@@ -758,7 +767,7 @@ fn goes_on_if_the_person_stops_the_words_after_each_loss() {
     for round in 1..=7 {
         rig.lose_words();
         let hold = rig.sound.hold_words(BUFFER + 2);
-        let returned = rig.returns.recv_timeout(Duration::from_secs(5)).unwrap();
+        let returned = rig.sound_returns();
         rig.take(returned);
         hold.wait();
         rig.press(CONTROL);
@@ -841,17 +850,18 @@ fn ends_as_well_if_the_way_back_from_a_console_does_not_come_through() {
     let mut rig = Rig::start(&folder, Device::RunsDryAfter(20), false);
     rig.settle();
     assert!(rig.ends());
-    assert_eq!(rig.texts("failed")[5..], [ELSEWHERE; 5]);
+    let restarted = format!("Headland restarted. {ELSEWHERE}");
+    assert_eq!(rig.texts("failed")[5..], [restarted.as_str(); 5]);
     drop(rig);
 
     let mut rig = Rig::start(&folder, Device::RunsDryAfter(20), false);
     rig.until("loss", |rig| rig.texts("failed").len() == 11);
     rig.sound.set(Device::Playing);
     rig.settle();
-    rig.hears(ELSEWHERE);
+    rig.hears(&restarted);
     assert!(!rig.ends());
     rig.take(Event::Returned);
-    rig.hears("Headland restarted. Launcher. Notes, 1 of 4.");
+    rig.hears("Launcher. Notes, 1 of 4.");
 }
 
 // Settings that could take speech away.
@@ -876,7 +886,7 @@ impl Rig<'_> {
 
     /// Lets the shell hear that there is sound on another device.
     fn change_device(&mut self, name: &str) {
-        let event = self.returns.recv_timeout(Duration::from_secs(5)).unwrap();
+        let event = self.sound_returns();
         self.take(event);
         assert_eq!(self.sound.name(), name);
     }
@@ -1013,7 +1023,131 @@ fn says_if_the_settings_were_not_saved() {
     });
     rig.press(103);
     rig.settle();
-    rig.hears("Your settings could not be saved");
+    rig.hears("Your settings could not be saved.");
+}
+
+// What the person must get.
+
+const NOT_SAVED: &str = "Your settings could not be saved.";
+const SCREEN_ON: &str = "The screen could not be turned off.";
+
+const fn screen_off(worked: bool) -> Event {
+    Event::ScreenTurned { on: false, worked }
+}
+
+const fn settings_saved(worked: bool) -> Event {
+    Event::SettingsSaved { worked }
+}
+
+impl Rig<'_> {
+    fn repeat(&mut self) {
+        press_all(self, &[INSERT, X]);
+    }
+
+    fn without_sound(&mut self) {
+        self.sound.set(Device::Absent);
+        self.until("loss", |rig| {
+            rig.shell.speaker().health() == Health::NoDevice
+        });
+    }
+
+    /// Lets the shell know of it too.
+    fn with_sound(&mut self) {
+        self.sound.set(Device::Playing);
+        let returned = self.sound_returns();
+        self.take(returned);
+    }
+}
+
+#[test]
+fn a_message_that_came_without_sound_is_said_when_sound_returns() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    press_all(&mut rig, &[INSERT, CONTROL, ESCAPE]);
+    rig.without_sound();
+    rig.take(screen_off(false));
+    rig.take(settings_saved(false));
+    rig.with_sound();
+    let words = format!("{SCREEN_ON} {NOT_SAVED} {HERE}");
+    rig.hears(&words);
+    rig.repeat();
+    rig.until("repeat", |rig| rig.texts("finished").len() == 3);
+    rig.hears(&words);
+    // Once is enough.
+    let returned = rig.lose_sound();
+    rig.take(returned);
+    rig.hears(HERE);
+}
+
+#[test]
+fn a_message_that_a_key_cut_off_comes_after_the_answer() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    let hold = rig.sound.hold_words(1);
+    rig.take(settings_saved(false));
+    hold.wait();
+    rig.press(DOWN);
+    // Nobody heard that one either.
+    rig.press(CONTROL);
+    rig.press(DOWN);
+    drop(hold);
+    let words = format!("Help, 3 of 4. {NOT_SAVED}");
+    rig.hears(&words);
+    rig.repeat();
+    rig.until("repeat", |rig| rig.texts("finished").len() == 3);
+    rig.hears(&words);
+    rig.press(DOWN);
+    rig.hears("Shut down, 4 of 4");
+}
+
+#[test]
+fn a_message_is_heard_once_later_words_are() {
+    let folder = TempFolder::new();
+    std::fs::write(folder.join("position"), "settings").unwrap();
+    let mut rig = Rig::start(&folder, Device::Hung, true);
+    let hold = rig
+        .sound
+        .hold_words("Headland restarted. Launcher. ".len() + BUFFER);
+    rig.sound.set(Device::Playing);
+    hold.wait();
+    rig.press(DOWN);
+    drop(hold);
+    rig.hears("Help, 3 of 4");
+    assert_eq!(
+        rig.texts("cancelled"),
+        ["Headland restarted. Launcher. Settings, 2 of 4."]
+    );
+}
+
+#[test]
+fn a_message_waits_for_a_person_at_another_console() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    press_all(&mut rig, &[CONTROL, ALT, F2]);
+    rig.hears(WAY_BACK);
+    rig.take(settings_saved(false));
+    rig.take(screen_off(false));
+    let returned = rig.lose_sound();
+    rig.take(returned);
+    assert_eq!(rig.texts("queued").last().unwrap(), WAY_BACK);
+    rig.take(Event::Returned);
+    rig.hears(&format!("{NOT_SAVED} {SCREEN_ON} {HERE}"));
+}
+
+#[test]
+fn a_message_that_is_no_longer_true_is_not_said() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    rig.without_sound();
+    rig.take(screen_off(false));
+    rig.take(settings_saved(false));
+    rig.take(settings_saved(true));
+    rig.take(screen_off(true));
+    rig.with_sound();
+    rig.hears("Launcher, list. Notes, 1 of 4. Screen off.");
 }
 
 #[test]

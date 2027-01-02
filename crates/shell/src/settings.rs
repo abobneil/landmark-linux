@@ -247,17 +247,17 @@ pub fn word<T: Copy + PartialEq>(all: &[(T, &'static str)], value: T) -> &'stati
 /// Writes the settings on a thread of its own, because a disk can take long.
 pub struct Keeper {
     folder: Option<PathBuf>,
-    on_failure: Option<Box<dyn FnMut() + Send>>,
+    on_result: Option<Box<dyn FnMut(bool) + Send>>,
     writer: Option<(Sender<String>, JoinHandle<()>)>,
 }
 
 impl Keeper {
-    /// Without a folder nothing is kept. `on_failure` is called each time the
-    /// settings could not be written.
-    pub fn new(folder: Option<&Path>, on_failure: impl FnMut() + Send + 'static) -> Self {
+    /// Without a folder nothing is kept. `on_result` is called each time the
+    /// settings were written, with whether that worked.
+    pub fn new(folder: Option<&Path>, on_result: impl FnMut(bool) + Send + 'static) -> Self {
         Self {
             folder: folder.map(Path::to_path_buf),
-            on_failure: Some(Box::new(on_failure)),
+            on_result: Some(Box::new(on_result)),
             writer: None,
         }
     }
@@ -266,10 +266,10 @@ impl Keeper {
     pub fn save(&mut self, settings: &Settings) {
         // The thread starts with the first change. Most starts have none.
         if let Some(folder) = self.folder.take()
-            && let Some(on_failure) = self.on_failure.take()
+            && let Some(on_result) = self.on_result.take()
         {
             let (sender, texts) = channel();
-            let writer = thread::spawn(move || write_all(&folder, &texts, on_failure));
+            let writer = thread::spawn(move || write_all(&folder, &texts, on_result));
             self.writer = Some((sender, writer));
         }
         if let Some((sender, _)) = &self.writer {
@@ -291,16 +291,17 @@ impl Keeper {
     }
 }
 
-fn write_all(folder: &Path, texts: &Receiver<String>, mut on_failure: impl FnMut()) {
+fn write_all(folder: &Path, texts: &Receiver<String>, mut on_result: impl FnMut(bool)) {
     while let Ok(mut text) = texts.recv() {
         // Only the newest counts, if several came while the disk was busy.
         while let Ok(newer) = texts.try_recv() {
             text = newer;
         }
-        if let Err(error) = write(folder, &text) {
+        let result = write(folder, &text);
+        if let Err(error) = &result {
             eprintln!("cannot save the settings: {error}");
-            on_failure();
         }
+        on_result(result.is_ok());
     }
 }
 
@@ -324,7 +325,7 @@ mod tests {
     const SOON: Duration = Duration::from_secs(5);
 
     fn save(folder: &Path, settings: &Settings) {
-        let mut keeper = Keeper::new(Some(folder), || panic!("not saved"));
+        let mut keeper = Keeper::new(Some(folder), |worked| assert!(worked));
         keeper.save(settings);
         keeper.finish(SOON);
     }
@@ -420,7 +421,7 @@ mod tests {
     #[test]
     fn the_newest_of_many_is_kept() {
         let folder = TempFolder::new();
-        let mut keeper = Keeper::new(Some(&folder), || panic!("not saved"));
+        let mut keeper = Keeper::new(Some(&folder), |worked| assert!(worked));
         let mut settings = Settings::default();
         for rate in (RATE.lowest..=RATE.highest).step_by(RATE.step as usize) {
             settings.rate = rate;
@@ -435,7 +436,8 @@ mod tests {
         let folder = TempFolder::new();
         let failures = Arc::new(AtomicU32::new(0));
         let count = failures.clone();
-        let mut keeper = Keeper::new(Some(&folder.join("not there")), move || {
+        let mut keeper = Keeper::new(Some(&folder.join("not there")), move |worked| {
+            assert!(!worked);
             count.fetch_add(1, Ordering::SeqCst);
         });
         keeper.save(&Settings::default());
