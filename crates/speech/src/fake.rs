@@ -225,7 +225,7 @@ impl FakeSound {
         self.lock()
             .heard
             .chunk_by(|a, b| a == b)
-            .filter(|run| run.len() % LETTER == 0)
+            .filter(|run| run[0] != 0 && run.len() % LETTER == 0)
             .flat_map(|run| {
                 let letter = (run[0] / 100) as u8 as char;
                 std::iter::repeat_n(letter, run.len() / LETTER)
