@@ -8,9 +8,11 @@ use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use headland_shell::captions::Caption;
+use headland_shell::light::Request;
 use headland_shell::picture::Picture;
 use headland_shell::shell::{Event, Machine};
 
@@ -35,13 +37,14 @@ pub struct Console {
     number: u8,
     in_front: bool,
     screen: Screen,
+    /// The console that is to come to the front, if nobody is at it yet.
+    wanted: Arc<(Mutex<Option<u8>>, Condvar)>,
 }
 
 impl Console {
     /// Takes over the keyboard and the screen. Without a console on standard
-    /// input there is neither. `screen_on` is how the screen starts. The answers
-    /// of the screen go to `events`.
-    pub fn take_over(screen_on: bool, events: Sender<Event>) -> io::Result<Self> {
+    /// input there is neither. The answers of the screen go to `events`.
+    pub fn take_over(events: Sender<Event>) -> io::Result<Self> {
         let console = io::stdin().as_raw_fd();
         // SAFETY: the calls get a valid file descriptor and structs that live
         // long enough. Whatever they change, systemd puts back (TTYReset=).
@@ -70,10 +73,14 @@ impl Console {
         let in_front = File::open(FRONT)
             .and_then(|mut front| front_console(&mut front))
             .map_or(true, |front| front == number);
+        let wanted = Arc::default();
+        let switch = Arc::clone(&wanted);
+        thread::spawn(move || switch_consoles(&switch));
         Ok(Self {
             number,
             in_front,
-            screen: Screen::start(Computer, screen_on, in_front, events),
+            screen: Screen::start(Computer { console: number }, events),
+            wanted,
         })
     }
 
@@ -92,25 +99,29 @@ impl Machine for Console {
         self.screen.show(picture, caption);
     }
 
-    fn turn_screen(&mut self, on: bool) {
-        self.screen.turn(on);
-    }
-
-    fn in_front(&mut self, yes: bool) {
-        self.screen.in_front(yes);
+    fn ask_screen(&mut self, request: Request) {
+        self.screen.ask(request);
     }
 
     fn show_console(&mut self, number: u8) {
-        // The kernel may take long, and the keys must not wait for it.
-        let switch = move || {
-            let wanted = libc::c_ulong::from(number);
-            // SAFETY: a valid file descriptor and a plain number.
-            let asked = unsafe { libc::ioctl(libc::STDIN_FILENO, VT_ACTIVATE, wanted) };
-            if let Err(problem) = check(asked) {
-                eprintln!("cannot show console {number}: {problem}");
-            }
-        };
-        if let Err(problem) = thread::Builder::new().spawn(switch) {
+        let (wanted, changed) = &*self.wanted;
+        *wanted.lock().expect("nothing panics with it") = Some(number);
+        changed.notify_one();
+    }
+}
+
+/// Brings consoles to the front. Runs on a thread of its own, because the kernel
+/// may take long, and the keys must not wait for it.
+fn switch_consoles((wanted, changed): &(Mutex<Option<u8>>, Condvar)) -> ! {
+    loop {
+        let wanted = wanted.lock().expect("nothing panics with it");
+        let wanted = changed.wait_while(wanted, |number| number.is_none());
+        let number = wanted.expect("nothing panics with it").take();
+        let number = number.expect("there is one now");
+        // SAFETY: a valid file descriptor and a plain number.
+        let asked =
+            unsafe { libc::ioctl(libc::STDIN_FILENO, VT_ACTIVATE, libc::c_ulong::from(number)) };
+        if let Err(problem) = check(asked) {
             eprintln!("cannot show console {number}: {problem}");
         }
     }
@@ -179,14 +190,15 @@ fn poll_for(fd: RawFd, events: libc::c_short) -> libc::pollfd {
     }
 }
 
-/// Returns once the kernel is done with bringing a console to the front.
-pub fn wait_for_switch() {
+/// Whether the console with this number is the one in front. The kernel says so
+/// only once it is done with a switch that has begun, because this needs a lock
+/// that it holds meanwhile. Until then it may still clear the screen.
+pub fn is_in_front(number: u8) -> bool {
     // struct vt_stat: the console in front, a signal and the consoles in use.
     let mut state = [0_u16; 3];
-    // The kernel holds a lock through the whole switch and needs it for this.
-    // SAFETY: a struct of the right size that lives long enough. Without a
-    // console it fails, and then there is nothing to wait for.
-    unsafe { libc::ioctl(libc::STDIN_FILENO, VT_GETSTATE, &mut state) };
+    // SAFETY: a struct of the right size that lives long enough.
+    let asked = unsafe { libc::ioctl(libc::STDIN_FILENO, VT_GETSTATE, &mut state) };
+    asked == 0 && state[0] == u16::from(number)
 }
 
 /// The number of the console in front.

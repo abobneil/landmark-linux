@@ -20,9 +20,12 @@ use headland_shell::picture::Picture;
 use crate::console;
 
 /// What the screen thread needs of the computer.
-pub trait Display: Send + Sync + 'static {
+pub trait Display {
     /// Screens that are off for as long as this exists.
-    type Off: Send;
+    type Off;
+
+    /// Whether the shell's console is in front now, whatever the shell knows.
+    fn is_in_front(&self) -> bool;
 
     fn shape(&self) -> io::Result<Shape>;
 
@@ -47,14 +50,11 @@ pub trait Display: Send + Sync + 'static {
     /// Asks the kernel once more to light the screens.
     fn light(&self);
 
-    /// The screens that are plugged in. Empty if that cannot be found out.
-    fn plugged_in(&self) -> Vec<Plugged>;
+    /// The screens that are plugged in. Fails if one of them cannot be read.
+    fn plugged_in(&self) -> io::Result<Vec<Plugged>>;
 
     /// Whether the shell now plays its sound on something that is not a screen.
     fn sound_is_elsewhere(&self) -> bool;
-
-    /// Returns once the kernel is done with bringing a console to the front.
-    fn wait_for_switch(&self);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -265,10 +265,17 @@ impl Memory {
 }
 
 /// The display of this computer.
-pub struct Computer;
+pub struct Computer {
+    /// The console of the shell.
+    pub console: u8,
+}
 
 impl Display for Computer {
     type Off = Off;
+
+    fn is_in_front(&self) -> bool {
+        console::is_in_front(self.console)
+    }
 
     fn shape(&self) -> io::Result<Shape> {
         Ok(Memory::open()?.shape)
@@ -302,16 +309,12 @@ impl Display for Computer {
         let _ = cards().map(drop);
     }
 
-    fn plugged_in(&self) -> Vec<Plugged> {
-        plugged_in()
+    fn plugged_in(&self) -> io::Result<Vec<Plugged>> {
+        plugged_in(Path::new("/sys/class/drm"))
     }
 
     fn sound_is_elsewhere(&self) -> bool {
         sound_is_elsewhere()
-    }
-
-    fn wait_for_switch(&self) {
-        console::wait_for_switch();
     }
 }
 
@@ -480,24 +483,43 @@ pub fn check(result: libc::c_int) -> io::Result<()> {
     }
 }
 
-fn plugged_in() -> Vec<Plugged> {
-    let read = |path: &Path, name| fs::read_to_string(path.join(name)).unwrap_or_default();
-    let mut screens: Vec<_> = folders("/sys/class/drm")
-        .filter(|path| read(path, "status").trim() == "connected")
-        .map(|path| {
-            let name = path.to_string_lossy().into_owned();
-            Plugged {
-                is_on: read(&path, "enabled").trim() == "enabled",
-                // The names of the kinds in `is_panel`.
-                is_panel: ["-LVDS-", "-eDP-", "-DSI-"]
-                    .iter()
-                    .any(|kind| name.contains(kind)),
-                name,
-            }
-        })
-        .collect();
+/// `folder` has one for each connector, such as card0-eDP-1.
+fn plugged_in(folder: &Path) -> io::Result<Vec<Plugged>> {
+    let read = |path: &Path, name| {
+        let text = fs::read_to_string(path.join(name))?;
+        Ok::<_, io::Error>(text.trim().to_string())
+    };
+    let mut screens = Vec::new();
+    let mut is_any = false;
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with("card") && name.contains('-')) {
+            continue;
+        }
+        is_any = true;
+        let path = entry.path();
+        if read(&path, "status")? == "disconnected" {
+            continue;
+        }
+        let is_on = match read(&path, "enabled")?.as_str() {
+            "enabled" => true,
+            "disabled" => false,
+            _ => return Err(io::Error::other(format!("{name} does not say if it is on"))),
+        };
+        // The names of the kinds in `is_panel`.
+        let mut kinds = ["-LVDS-", "-eDP-", "-DSI-"].iter();
+        screens.push(Plugged {
+            is_on,
+            is_panel: kinds.any(|kind| name.contains(kind)),
+            name,
+        });
+    }
+    if !is_any {
+        return Err(io::Error::other("there is no connector for a screen"));
+    }
     screens.sort_by(|one, other| one.name.cmp(&other.name));
-    screens
+    Ok(screens)
 }
 
 /// If not, a screen may be needed for the sound: turned off, it would be silent
@@ -545,6 +567,28 @@ mod tests {
         assert_eq!(size_of::<Pipe>(), 104);
         // As in the C headers: DRM_IOCTL_MODE_SETCRTC.
         assert_eq!(drm::<Pipe>(DRM_SET_CRTC), 0xC068_64A2);
+    }
+
+    #[test]
+    fn a_screen_that_cannot_be_read_is_not_called_off() {
+        let folder = TempFolder::new();
+        assert!(plugged_in(&folder.join("missing")).is_err());
+        assert!(plugged_in(&folder).is_err());
+        let write = |path: &str, text| {
+            let path = folder.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write("card0/status", "no connector");
+        write("card0-DP-1/status", "disconnected\n");
+        write("card0-eDP-1/status", "connected\n");
+        assert!(plugged_in(&folder).is_err());
+        write("card0-eDP-1/enabled", "");
+        assert!(plugged_in(&folder).is_err());
+        write("card0-eDP-1/enabled", "disabled\n");
+        let screens = plugged_in(&folder).unwrap();
+        assert_eq!(screens.len(), 1);
+        assert!(screens[0].is_panel && !screens[0].is_on);
     }
 
     #[test]

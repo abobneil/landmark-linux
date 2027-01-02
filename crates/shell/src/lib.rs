@@ -7,6 +7,7 @@ pub mod help;
 pub mod keys;
 pub mod launcher;
 pub mod letters;
+pub mod light;
 pub mod messages;
 pub mod picture;
 pub mod preferences;

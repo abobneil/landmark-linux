@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use headland_shell::captions::Caption;
+use headland_shell::light::Request;
 use headland_shell::picture::Picture;
 use headland_shell::preferences::Preferences;
 use headland_shell::saved::Saved;
@@ -44,8 +45,7 @@ struct Consoles {
     shown: Vec<u8>,
     /// What the screen was told.
     captions: Vec<Option<String>>,
-    turned: Vec<bool>,
-    in_front: Vec<bool>,
+    requests: Vec<Request>,
 }
 
 struct FakeMachine {
@@ -58,12 +58,8 @@ impl Machine for FakeMachine {
         self.consoles.lock().unwrap().captions.push(words);
     }
 
-    fn turn_screen(&mut self, on: bool) {
-        self.consoles.lock().unwrap().turned.push(on);
-    }
-
-    fn in_front(&mut self, yes: bool) {
-        self.consoles.lock().unwrap().in_front.push(yes);
+    fn ask_screen(&mut self, request: Request) {
+        self.consoles.lock().unwrap().requests.push(request);
     }
 
     fn show_console(&mut self, number: u8) {
@@ -157,6 +153,28 @@ impl<'a> Rig<'a> {
     fn press(&mut self, code: u16) {
         self.take(Event::Key { code, down: true });
         self.take(Event::Key { code, down: false });
+    }
+
+    fn turn_screen(&mut self) {
+        press_all(self, &[INSERT, CONTROL, ESCAPE]);
+    }
+
+    /// What the screen was asked for last: to be on, and to be in front.
+    fn screen(&self) -> (bool, bool) {
+        let request = *self.consoles.lock().unwrap().requests.last().unwrap();
+        (request.on, request.in_front)
+    }
+
+    fn screen_answers(&mut self, worked: bool) {
+        let request = self
+            .consoles
+            .lock()
+            .unwrap()
+            .requests
+            .last()
+            .unwrap()
+            .number;
+        self.take(Event::ScreenTurned { request, worked });
     }
 
     fn go_to_console_2(&mut self) {
@@ -344,13 +362,14 @@ fn speaks_of_a_console_only_once_it_is_there() {
     rig.until("sound", |rig| rig.sound.heard_samples().len() > before);
     rig.shell.tick(Instant::now());
     assert_eq!(rig.texts("queued"), [GREETING]);
+    assert_eq!(rig.screen(), (true, false));
     rig.press(DOWN);
     rig.hears("Settings, 2 of 4");
 
     rig.shell.tick(Instant::now() + Duration::from_secs(2));
     rig.hears("Text console 2 did not open. Launcher. Settings, 2 of 4.");
     rig.press(UP);
-    assert_eq!(rig.consoles.lock().unwrap().in_front, [false, true]);
+    assert_eq!(rig.screen(), (true, true));
 
     for code in [CONTROL, ALT, F2] {
         rig.take(Event::Key { code, down: true });
@@ -502,18 +521,14 @@ fn turning_the_screen_off_answers_at_once_and_says_so_when_it_is_true() {
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
     let before = rig.sound.heard_samples().len();
-    press_all(&mut rig, &[INSERT, CONTROL, ESCAPE]);
-    assert_eq!(rig.consoles.lock().unwrap().turned, [false]);
+    rig.turn_screen();
+    assert_eq!(rig.screen(), (false, true));
     rig.until("sound", |rig| rig.sound.heard_samples().len() > before);
     assert_eq!(rig.texts("queued"), [GREETING]);
 
     // The answer does not cut off what the person does meanwhile.
     rig.press(DOWN);
-    let off = Event::ScreenTurned {
-        on: false,
-        worked: true,
-    };
-    rig.take(off);
+    rig.screen_answers(true);
     rig.hears("Screen off");
     assert_eq!(
         rig.texts("finished"),
@@ -529,21 +544,30 @@ fn a_failure_keeps_the_screen_as_the_person_wants_it() {
     // The usual state does not count again until the shell has ended as planned.
     assert!(!screen(true));
     let mut rig = Rig::start(&folder, Device::Playing, true);
-    rig.take(Event::ScreenTurned {
-        on: true,
-        worked: true,
-    });
     assert!(screen(false));
     // From the key press on, and not only once it is off.
-    press_all(&mut rig, &[INSERT, CONTROL, ESCAPE]);
+    rig.turn_screen();
     assert!(!screen(true));
-    rig.take(screen_off(false));
+    rig.screen_answers(false);
     assert!(!screen(true));
-    press_all(&mut rig, &[INSERT, CONTROL, ESCAPE]);
-    assert_eq!(rig.consoles.lock().unwrap().turned, [false, true]);
+    rig.turn_screen();
+    assert_eq!(rig.screen(), (true, true));
     assert!(screen(false));
+    // It did not go on, so it goes off again.
+    rig.screen_answers(false);
+    assert_eq!(rig.screen(), (false, true));
+    assert!(!screen(true));
     // A note that was cut short.
     std::fs::write(folder.join("screen"), "").unwrap();
+    assert!(!screen(true));
+    // One that could not be written takes the old one with it.
+    std::fs::write(folder.join("screen"), "on").unwrap();
+    std::fs::remove_file(folder.join("screen")).unwrap();
+    assert!(!screen(true));
+    std::fs::write(folder.join("screen"), "on").unwrap();
+    let rights = |mode| PermissionsExt::from_mode(mode);
+    std::fs::set_permissions(folder.join("screen"), rights(0o400)).unwrap();
+    Saved::new(Some(&folder)).keep_screen(false);
     assert!(!screen(true));
     assert!(!after_shell(&folder, "0", "true"));
     assert!(!screen(false));
@@ -568,11 +592,50 @@ fn captions_go_with_the_words_while_they_are_on() {
 fn the_screen_knows_which_console_is_in_front() {
     let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
-    rig.go_to_console_2();
+    for _ in 0..2 {
+        rig.go_to_console_2();
+        assert_eq!(rig.screen(), (true, false));
+        rig.take(Event::Returned);
+        assert_eq!(rig.screen(), (true, true));
+    }
+    // Also after a stay that the shell did not notice.
+    let count = rig.consoles.lock().unwrap().requests.len();
     rig.take(Event::Returned);
-    rig.take(Event::Left);
-    let in_front = [false, false, true, false];
-    assert_eq!(rig.consoles.lock().unwrap().in_front, in_front);
+    assert_eq!(rig.consoles.lock().unwrap().requests.len(), count + 1);
+}
+
+#[test]
+fn an_old_answer_about_the_screen_is_not_said() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    rig.turn_screen();
+    let request = rig.consoles.lock().unwrap().requests.last().unwrap().number;
+    let late = |worked| Event::ScreenTurned { request, worked };
+    rig.turn_screen();
+    rig.take(late(false));
+    rig.screen_answers(true);
+    rig.hears("Screen on");
+    assert_eq!(rig.texts("queued"), [GREETING, "Screen on"]);
+    // Without an answer it did not work, and a key does the opposite.
+    rig.turn_screen();
+    rig.after(4);
+    rig.hears(SCREEN_ON);
+    rig.turn_screen();
+    assert_eq!(rig.screen(), (true, true));
+    // Nobody can trust the screen at another console.
+    rig.turn_screen();
+    let request = rig.consoles.lock().unwrap().requests.last().unwrap().number;
+    rig.go_to_console_2();
+    rig.take(Event::ScreenTurned {
+        request,
+        worked: true,
+    });
+    rig.hears(WAY_BACK);
+    rig.take(Event::Returned);
+    rig.hears(HERE);
+    rig.screen_answers(true);
+    rig.hears("Screen off");
 }
 
 #[test]
@@ -628,7 +691,7 @@ fn a_very_short_stay_at_another_console_is_a_return() {
     rig.hears(HERE);
     rig.shell.tick(Instant::now() + Duration::from_secs(2));
     assert_eq!(rig.texts("queued"), [GREETING, HERE]);
-    assert_eq!(rig.consoles.lock().unwrap().in_front, [false, true]);
+    assert_eq!(rig.screen(), (true, true));
 }
 
 #[test]
@@ -1206,9 +1269,10 @@ fn a_stop_drops_words_that_wait_for_a_device() {
 fn what_happens_meanwhile_does_not_replace_the_words_for_a_new_device() {
     let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.turn_screen();
     rig.change_setting(5);
     rig.press(RIGHT);
-    rig.take(screen_off(true));
+    rig.screen_answers(true);
     rig.change_device(OTHER);
     rig.hears("Screen. If you hear these words clearly, press Enter. Screen off.");
 }
@@ -1272,10 +1336,6 @@ fn says_if_the_settings_were_not_saved() {
 const NOT_SAVED: &str = "Your settings could not be saved.";
 const SCREEN_ON: &str = "The screen could not be turned off.";
 
-const fn screen_off(worked: bool) -> Event {
-    Event::ScreenTurned { on: false, worked }
-}
-
 const fn settings_saved(worked: bool) -> Event {
     Event::SettingsSaved { worked }
 }
@@ -1305,9 +1365,9 @@ fn a_message_that_came_without_sound_is_said_when_sound_returns() {
     let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
-    press_all(&mut rig, &[INSERT, CONTROL, ESCAPE]);
+    rig.turn_screen();
     rig.without_sound();
-    rig.take(screen_off(false));
+    rig.screen_answers(false);
     rig.take(settings_saved(false));
     rig.with_sound();
     let words = format!("{NOT_SAVED} {HERE} {SCREEN_ON}");
@@ -1324,15 +1384,16 @@ fn a_message_that_came_without_sound_is_said_when_sound_returns() {
 #[test]
 fn that_the_screen_did_not_go_on_is_said_although_it_goes_off_again() {
     let folder = TempFolder::new();
-    let screen = |on, worked| Event::ScreenTurned { on, worked };
     for asks_again in [false, true] {
         let mut rig = Rig::start(&folder, Device::Playing, true);
         rig.until("greeting", |rig| !rig.texts("finished").is_empty());
+        rig.turn_screen();
+        rig.turn_screen();
         rig.without_sound();
-        rig.take(screen(true, false));
-        rig.take(screen(false, true));
+        rig.screen_answers(false);
+        rig.screen_answers(true);
         if asks_again {
-            press_all(&mut rig, &[INSERT, CONTROL, ESCAPE]);
+            rig.turn_screen();
         }
         rig.with_sound();
         let words = if asks_again {
@@ -1393,12 +1454,11 @@ fn a_message_waits_for_a_person_at_another_console() {
     rig.go_to_console_2();
     rig.hears(WAY_BACK);
     rig.take(settings_saved(false));
-    rig.take(screen_off(false));
     let returned = rig.lose_sound();
     rig.take(returned);
     assert_eq!(rig.texts("queued").last().unwrap(), WAY_BACK);
     rig.take(Event::Returned);
-    rig.hears(&format!("{NOT_SAVED} {SCREEN_ON} {HERE}"));
+    rig.hears(&format!("{NOT_SAVED} {HERE}"));
 }
 
 #[test]
@@ -1420,8 +1480,8 @@ fn a_message_is_not_lost_on_the_way_to_another_console() {
     for code in [CONTROL, ALT, F2] {
         rig.take(Event::Key { code, down: true });
     }
-    rig.take(screen_off(false));
-    rig.hears(SCREEN_ON);
+    rig.take(settings_saved(false));
+    rig.hears(NOT_SAVED);
     rig.after(2);
     rig.hears("Text console 2 did not open. Launcher. Notes, 1 of 4.");
 }
@@ -1431,11 +1491,12 @@ fn a_message_that_is_no_longer_true_is_not_said() {
     let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
+    rig.turn_screen();
     rig.without_sound();
-    rig.take(screen_off(false));
+    rig.screen_answers(false);
     rig.take(settings_saved(false));
     rig.take(settings_saved(true));
-    rig.take(screen_off(true));
+    rig.screen_answers(true);
     rig.with_sound();
     rig.hears("Launcher, list. Notes, 1 of 4. Screen off.");
 }
