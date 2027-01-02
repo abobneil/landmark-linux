@@ -36,6 +36,10 @@ use console::Console;
 
 const VOICE: &str = "en-us";
 
+/// How long a voice that ended the last run waits until the person knows. Enough
+/// to find a sound device that plays, and less than a voice may take to load.
+const TELLING: Duration = Duration::from_secs(6);
+
 /// Ending with this status asks systemd to turn the computer off. The shell
 /// runs without the right to do that itself.
 const SHUT_DOWN: i32 = 10;
@@ -76,19 +80,24 @@ fn main() {
         Failure::Again => tones::speech_still_fails(volume),
     };
     // A voice that ends the shell must not do so before the person knows.
-    let told_first = saved.begin_voice().map(|failure| Signal {
-        sound: sound_of(failure),
-        when_heard: Box::new(saved.failure_was_heard(true)),
+    let (told, was_told) = channel::<()>();
+    let told_first = saved.begin_voice().map(|failure| {
+        let was_heard = saved.failure_was_heard(true);
+        Signal {
+            sound: sound_of(failure),
+            when_heard: Box::new(move || {
+                was_heard();
+                drop(told);
+            }),
+        }
     });
-    let wait = told_first
-        .as_ref()
-        .map(|signal| tones::length(&signal.sound) + Duration::from_millis(200));
     let failure = saved.voice_failure();
     let failure_was_heard = saved.failure_was_heard(false);
     let sound_events = events.clone();
     let speaker = Speaker::start(
         vec![Box::new(move || {
-            thread::sleep(wait.unwrap_or_default());
+            // Ends at once if there was nothing to tell.
+            let _ = was_told.recv_timeout(TELLING);
             Ok(Box::new(Espeak::load(VOICE)?))
         })],
         AlsaSound::new,
