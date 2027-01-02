@@ -10,19 +10,19 @@ expect "Help. Find a command, 1 of 5."
 press Down
 expect "Keys everywhere, 2 of 5"
 press Enter
-expect interrupted "Keys everywhere. Command key, Insert, or Caps Lock, 1 of 14."
+expect interrupted "Keys everywhere. Command key, Insert, or Caps Lock, 1 of 13."
 press Down
-expect "Stop speaking, Control, 2 of 14"
+expect "Stop speaking, Control, 2 of 13"
 press Escape
 expect "Help. Keys everywhere, 2 of 5."
 press Home
 expect "Find a command, 1 of 5"
 press Enter
-expect interrupted "Find a command. Type to search. Command key, Insert, or Caps Lock, 1 of 20."
+expect interrupted "Find a command. Type to search. Command key, Insert, or Caps Lock, 1 of 19."
 press t
-expect interrupted "T. Text console, Control Alt F1 to F6, 1 of 7."
+expect interrupted "T. Text console, Control Alt F1 to F6, 1 of 6."
 press Backspace
-expect interrupted "T deleted. Command key, Insert, or Caps Lock, 1 of 20."
+expect interrupted "T deleted. Command key, Insert, or Caps Lock, 1 of 19."
 press q
 expect "Q. Stop speaking, Control, 1 of 2."
 press Down

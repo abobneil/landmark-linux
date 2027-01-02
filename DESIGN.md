@@ -20,7 +20,7 @@ On an ordinary desktop, an app draws a picture and a screen reader works out wha
 
 - **Structure comes first.** An app states what it contains and what can be done there.
 - **Speech and braille are produced directly from that structure.** Nothing is read off a screen.
-- **The picture on the screen is generated from the same structure.** It exists for a sighted helper. Captions can show the words being spoken, so that a helper sees exactly what the owner hears. They float over the picture in small text and disappear a few seconds after the speech ends. They are off in daily use, and come on during a help session or with a keyboard command.
+- **The picture on the screen is generated from the same structure.** It exists for a sighted helper.
 
 The shell follows these rules:
 
@@ -165,7 +165,7 @@ No computer's firmware speaks today. Installing Headland therefore needs a sight
 
 ## What comes first
 
-1. A sealed image built on Debian starts on the development laptop, and Headland's shell speaks, with a launcher, settings, help, on-screen captions, a command that turns the screen off and a passing sound check.
+1. A sealed image built on Debian starts on the development laptop, and Headland's shell speaks, with a launcher, settings, help, a command that turns the screen off and a passing sound check.
 2. The notes app, which is the blind tester's first test.
 3. Files and reading.
 4. The browser, the first large app.

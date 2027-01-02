@@ -14,8 +14,7 @@ CLOCK = r"""while read -r _; do
 done"""
 
 # Prints whether the built-in panel has power, how bright it is, and whether the memory that the
-# screens show has anything in it, something in its upper quarter, where every picture begins, and a
-# caption. Only the edge of a caption has that gray.
+# screens show has anything in it, and something in its upper quarter, where every picture begins.
 SCREEN = r"""import glob
 read = lambda path: open(path).read().strip()
 kinds = ("eDP", "LVDS", "DSI")
@@ -23,7 +22,7 @@ panels = [read(path) for path in glob.glob("/sys/class/drm/card*-*/enabled") if 
 light = [int(read(path)) for path in glob.glob("/sys/class/backlight/*/actual_brightness")]
 memory = open("/dev/fb0", "rb").read()
 print(len(panels), int("enabled" in panels), max(light, default=-1), int(any(memory)),
-      int(any(memory[:len(memory) // 4])), int(bytes([144] * 3) in memory))
+      int(any(memory[:len(memory) // 4])))
 """
 
 # Prints whether anything can be seen, from before a key press until its words are over: "power" each
@@ -90,8 +89,8 @@ class Target:
 
     def screen_problem(self, wanted):
         """What is wrong if the screen should be `wanted`, or "". The pictures are not compared."""
-        panels, power, light, anything, picture, caption = map(int, self.root("python3 -", data=SCREEN.encode()).split())
-        return screen_problem(wanted, panels, power, light, anything, picture, caption)
+        panels, power, light, anything, picture = map(int, self.root("python3 -", data=SCREEN.encode()).split())
+        return screen_problem(wanted, panels, power, light, anything, picture)
 
     def version(self):
         """The checksum of the installed shell, so that no result mixes two versions of it."""
@@ -186,19 +185,14 @@ class Target:
         return self.references[key]
 
 
-def screen_problem(wanted, panels, power, light, anything, picture, caption):
+def screen_problem(wanted, panels, power, light, anything, picture):
     if not panels or light < 0:
         raise RigError("the laptop has no built-in panel whose power and light could be checked")
     if wanted == "the screen off":
         found = [what for what, there in (("the panel has power", power), ("the panel is lit", light),
                                           ("the picture is still there to be read", anything)) if there]
         return " and ".join(found)
-    # A caption that nobody can see is none, and that there is none shows only on a screen that is on.
-    if not (power and light and picture):
-        return "the screen is off or black"
-    if "caption" in wanted and caption != (wanted == "a caption"):
-        return f"{wanted} was expected on the screen"
-    return ""
+    return "" if power and light and picture else "the screen is off or black"
 
 
 class Watch:

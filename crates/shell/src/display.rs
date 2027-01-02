@@ -30,12 +30,7 @@ pub trait Display {
     fn shape(&self) -> io::Result<Shape>;
 
     /// Ends early and answers false once `may_go_on` says no.
-    fn draw(
-        &self,
-        picture: &Picture,
-        caption: &[String],
-        may_go_on: &dyn Fn() -> bool,
-    ) -> io::Result<bool>;
+    fn draw(&self, picture: &Picture, may_go_on: &dyn Fn() -> bool) -> io::Result<bool>;
 
     /// Makes all of the memory black, also what no screen shows now. Ends early
     /// like `draw`. Otherwise answers which memory it was.
@@ -216,15 +211,10 @@ impl Memory {
         Ok(Self { file, shape })
     }
 
-    fn draw(
-        &self,
-        picture: &Picture,
-        caption: &[String],
-        may_go_on: &dyn Fn() -> bool,
-    ) -> io::Result<bool> {
+    fn draw(&self, picture: &Picture, may_go_on: &dyn Fn() -> bool) -> io::Result<bool> {
         let about = self.shape.about()?;
         let mut bytes = Vec::with_capacity(about.width * about.dot);
-        let drawing = Layout::new(about.width, about.height).draw(picture, caption);
+        let drawing = Layout::new(about.width, about.height).draw(picture);
         let done = drawing.lines(|y, line| {
             if !may_go_on() {
                 return Err(None);
@@ -281,13 +271,8 @@ impl Display for Computer {
         Ok(Memory::open()?.shape)
     }
 
-    fn draw(
-        &self,
-        picture: &Picture,
-        caption: &[String],
-        may_go_on: &dyn Fn() -> bool,
-    ) -> io::Result<bool> {
-        Memory::open()?.draw(picture, caption, may_go_on)
+    fn draw(&self, picture: &Picture, may_go_on: &dyn Fn() -> bool) -> io::Result<bool> {
+        Memory::open()?.draw(picture, may_go_on)
     }
 
     fn blacken(&self, may_go_on: &dyn Fn() -> bool) -> io::Result<Option<Shape>> {
@@ -600,9 +585,8 @@ mod tests {
             file,
             shape: Shape::of(1920, 1080),
         };
-        let caption = ["Settings, 2 of 4".into()];
         let picture = Picture::new(&place(), 0, &[]);
-        assert!(memory.draw(&picture, &caption, &|| true).unwrap());
+        assert!(memory.draw(&picture, &|| true).unwrap());
         assert!(fs::read(&path).unwrap().iter().any(|byte| *byte != 0));
         // A smaller screen is plugged in, and the memory stays.
         (memory.shape.variable.width, memory.shape.variable.height) = (1280, 720);

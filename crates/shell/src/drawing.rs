@@ -12,20 +12,10 @@ pub enum Color {
     Black,
     White,
     Yellow,
-    /// Behind a caption.
-    Dark,
-    /// Around a caption.
-    Gray,
 }
 
 impl Color {
-    pub const ALL: [Self; 5] = [
-        Self::Black,
-        Self::White,
-        Self::Yellow,
-        Self::Dark,
-        Self::Gray,
-    ];
+    pub const ALL: [Self; 3] = [Self::Black, Self::White, Self::Yellow];
 
     /// Red, green and blue.
     pub fn light(self) -> [u8; 3] {
@@ -33,8 +23,6 @@ impl Color {
             Self::Black => [0, 0, 0],
             Self::White => [255, 255, 255],
             Self::Yellow => [255, 255, 0],
-            Self::Dark => [32, 32, 32],
-            Self::Gray => [144, 144, 144],
         }
     }
 }
@@ -45,9 +33,6 @@ const MOST_ROWS: usize = 20;
 
 /// Letters that leave room for fewer than this in a row are too large.
 const LEAST_COLUMNS: usize = 24;
-
-/// A caption is no wider, so that one look takes in a line.
-pub const CAPTION_COLUMNS: usize = 60;
 
 /// Where letters go, and how large they are.
 #[derive(Clone, Copy)]
@@ -88,8 +73,6 @@ pub struct Layout {
     text: Text,
     columns: usize,
     rows: usize,
-    /// Of a dot in a caption. Captions are half as large as the rest.
-    caption_dot: usize,
 }
 
 impl Layout {
@@ -113,73 +96,28 @@ impl Layout {
             },
             columns,
             rows,
-            caption_dot: dot.div_ceil(2),
         }
     }
 
-    /// How many letters fit in a line of a caption.
-    pub fn caption_columns(&self) -> usize {
-        let fit = self.width / (letters::WIDTH * self.caption_dot);
-        fit.saturating_sub(4).min(CAPTION_COLUMNS)
-    }
-
-    /// `caption` are the lines to show over the picture now.
-    pub fn draw<'a>(&self, picture: &Picture, caption: &'a [String]) -> Drawing<'a> {
+    pub fn draw(&self, picture: &Picture) -> Drawing {
         Drawing {
             width: self.width,
             height: self.height,
             text: self.text,
             rows: picture.rows(self.columns, self.rows),
-            caption: (!caption.is_empty()).then(|| self.caption(caption)),
-        }
-    }
-
-    /// A box in the middle near the bottom, just large enough.
-    fn caption<'a>(&self, lines: &'a [String]) -> Caption<'a> {
-        let dot = self.caption_dot;
-        let (letter, row) = (letters::WIDTH * dot, letters::HEIGHT * dot);
-        let longest = lines.iter().map(|line| line.chars().count()).max();
-        // One letter free on both sides, and half a row above and below.
-        let width = (longest.unwrap_or(0) + 2) * letter;
-        let height = (lines.len() + 1) * row;
-        let left = self.width.saturating_sub(width) / 2;
-        let top = self.height.saturating_sub(height + row);
-        Caption {
-            lines,
-            left,
-            right: (left + width).min(self.width),
-            top,
-            bottom: (top + height).min(self.height),
-            edge: 2 * dot,
-            text: Text {
-                left: (left + letter).min(self.width),
-                top: top + row / 2,
-                dot,
-            },
         }
     }
 }
 
 /// A picture of exactly the size of the screen.
-pub struct Drawing<'a> {
+pub struct Drawing {
     width: usize,
     height: usize,
     text: Text,
     rows: Vec<Row>,
-    caption: Option<Caption<'a>>,
 }
 
-struct Caption<'a> {
-    lines: &'a [String],
-    left: usize,
-    right: usize,
-    top: usize,
-    bottom: usize,
-    edge: usize,
-    text: Text,
-}
-
-impl Drawing<'_> {
+impl Drawing {
     /// Gives each line of dots to `take`, from the top, until it has had enough.
     pub fn lines<E>(
         &self,
@@ -207,34 +145,6 @@ impl Drawing<'_> {
             };
             self.text.draw(&row.text, letter_line, color, line);
         }
-        if let Some(caption) = &self.caption {
-            caption.line(y, line);
-        }
-    }
-}
-
-impl Caption<'_> {
-    fn line(&self, y: usize, line: &mut [Color]) {
-        if !(self.top..self.bottom).contains(&y) {
-            return;
-        }
-        let on_edge = y < self.top + self.edge || y >= self.bottom - self.edge;
-        line[self.left..self.right].fill(Color::Gray);
-        if on_edge {
-            return;
-        }
-        // On an extremely narrow screen there is only the edge.
-        let right = self.right.saturating_sub(self.edge);
-        let Some(inside) = line.get_mut(self.left + self.edge..right) else {
-            return;
-        };
-        inside.fill(Color::Dark);
-        if let Some((row, letter_line)) = self.text.at(y)
-            && let Some(text) = self.lines.get(row)
-        {
-            self.text
-                .draw(text, letter_line, Color::White, &mut line[..right]);
-        }
     }
 }
 
@@ -255,10 +165,10 @@ mod tests {
         (1080, 1920),
     ];
 
-    fn dots(width: usize, height: usize, caption: &[String]) -> Vec<Vec<Color>> {
+    fn dots(width: usize, height: usize) -> Vec<Vec<Color>> {
         let mut dots = Vec::new();
         let layout = Layout::new(width, height);
-        let drawing = layout.draw(&launcher(), caption);
+        let drawing = layout.draw(&launcher());
         let take = |y, line: &[Color]| {
             assert_eq!((y, line.len()), (dots.len(), width));
             dots.push(line.to_vec());
@@ -276,7 +186,7 @@ mod tests {
     #[test]
     fn fills_screens_of_every_size() {
         for (width, height) in SIZES {
-            let dots = dots(width, height, &[]);
+            let dots = dots(width, height);
             let rows = Layout::new(width, height).rows;
             let most = if width > height { MOST_ROWS } else { 30 };
             assert!((11..=most).contains(&rows), "{height}: {rows}");
@@ -298,37 +208,10 @@ mod tests {
     }
 
     #[test]
-    fn a_caption_floats_over_the_bottom_and_changes_nothing_else() {
-        let caption = ["M".repeat(CAPTION_COLUMNS / 2), "Settings, 2 of 4".into()];
-        for (width, height) in SIZES {
-            let (without, with) = (dots(width, height, &[]), dots(width, height, &caption));
-            let in_box = |color: &Color| matches!(color, Color::Dark | Color::Gray);
-            let box_lines: Vec<usize> = (0..height)
-                .filter(|y| with[*y].iter().any(in_box))
-                .collect();
-            let (top, bottom) = (box_lines[0], box_lines[box_lines.len() - 1]);
-            assert_eq!(box_lines.len(), bottom - top + 1);
-            assert!(top > height * 7 / 10 && bottom < height, "{width}: {top}");
-            for y in 0..height {
-                let left = with[y].iter().position(in_box).unwrap_or(width);
-                let right = with[y].iter().rposition(in_box).map_or(width, |x| x + 1);
-                assert_eq!(with[y][..left], without[y][..left]);
-                assert_eq!(with[y][right..], without[y][right..]);
-            }
-            let middle = &with[(top + bottom) / 2];
-            assert!(has(middle, Color::Dark));
-        }
-    }
-
-    #[test]
-    fn no_size_and_no_caption_is_too_much() {
-        let long = vec!["W".repeat(500); 50];
+    fn no_size_is_too_much() {
         let tiny = (0..70).flat_map(|width| (0..140).step_by(7).map(move |height| (width, height)));
         for (width, height) in tiny.chain([(100, 20), (20, 400)]) {
-            dots(width, height, &[]);
-            dots(width, height, &long);
-            dots(width, height, &["Notes".into()]);
-            Layout::new(width, height).caption_columns();
+            dots(width, height);
         }
     }
 }
