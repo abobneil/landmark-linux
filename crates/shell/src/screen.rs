@@ -192,9 +192,7 @@ impl<D: Display> Worker<D> {
             }
             return;
         };
-        if self.is_done && !self.request.on {
-            self.answer(false);
-        }
+        self.take_back();
         // Without a screen everything else goes on. One line is enough.
         let since = *self.failing_since.get_or_insert(now);
         let failing = now.saturating_duration_since(since);
@@ -212,7 +210,7 @@ impl<D: Display> Worker<D> {
         if !self.request.in_front || !self.display.is_in_front() {
             // The other consoles are always shown. The way back is a new
             // request, and for that everything is drawn again.
-            self.light_again();
+            let _ = self.light();
             return Err(interrupted());
         }
         if self.request.on {
@@ -229,6 +227,13 @@ impl<D: Display> Worker<D> {
         self.is_done = worked;
         let request = self.request.number;
         let _ = self.events.send(Event::ScreenTurned { request, worked });
+    }
+
+    /// Nobody can promise any more that the screen is off.
+    fn take_back(&mut self) {
+        if self.is_done && !self.request.on {
+            self.answer(false);
+        }
     }
 
     /// Whether the newest request is still this one, and the kernel shows the
@@ -249,6 +254,10 @@ impl<D: Display> Worker<D> {
     fn turn_off(&mut self, now: Instant) -> io::Result<()> {
         // First, so that it is gone from here on.
         let blackened = self.blacken();
+        if blackened.is_err() {
+            // Now, because the rest takes a while.
+            self.take_back();
+        }
         self.cut_power(blackened.is_ok(), now)?;
         blackened?;
         if !self.is_done {
@@ -321,13 +330,12 @@ impl<D: Display> Worker<D> {
     /// The kernel does it each time the last one lets go of the screens.
     fn light_again(&mut self) {
         if self.off.take().is_some() {
-            self.tries = TRIES;
+            (self.tries, self.differs_since) = (TRIES, None);
         }
     }
 
     /// Fails unless a person can see the picture now.
     fn turn_on(&mut self) -> io::Result<()> {
-        self.light_again();
         // The picture comes also if nobody knows about the light. At the start
         // of the computer there is a screen before its real driver.
         let drawn = self.draw();
@@ -336,11 +344,22 @@ impl<D: Display> Worker<D> {
         drawn.and(light)
     }
 
+    /// Whether the screens may have light: for a picture that is still wanted,
+    /// and for another console that is really in front.
+    fn may_light(&self) -> bool {
+        self.shared.newest.load(Ordering::Acquire) == self.request.number
+            && (self.request.on || !self.display.is_in_front())
+    }
+
     fn light(&mut self) -> io::Result<()> {
+        if !self.may_light() {
+            return Err(interrupted());
+        }
+        self.light_again();
         if is_lit(&self.display.plugged_in()?) {
             return Ok(());
         }
-        if self.tries > 0 {
+        if self.tries > 0 && self.may_light() {
             self.tries -= 1;
             self.display.light();
         }
