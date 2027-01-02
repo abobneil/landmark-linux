@@ -29,4 +29,4 @@ If you run into one of them, or into something that is missing here, please open
 
 ## Typed text
 
-- **Captions and the test record contain everything that is spoken.** No part of Headland accepts a password yet. This has to be solved before signing in is built.
+- **On a test computer, the record of a test contains everything that is spoken and typed.** No part of Headland accepts a password yet. This has to be solved before signing in is built.
