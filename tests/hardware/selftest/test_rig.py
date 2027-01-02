@@ -308,6 +308,22 @@ class Before(unittest.TestCase):
                     self.assertTrue((self.folder / "running").exists())
                     self.assertFalse((self.folder / "before").exists())
 
+    def test_a_service_that_did_not_run_stays_so(self):
+        self.settings.write_text("")
+        self.root("chvt 2; systemctl stop shell")
+        self.laptop.note_before()
+        self.laptop.prepare({})
+        self.root("systemctl start shell")
+        self.laptop.put_back()
+        self.assertFalse((self.folder / "running").exists())
+        # It may not even be installed, and then it cannot be stopped.
+        self.laptop.note_before()
+        self.root("chvt 1")
+        stop = self.folder / "bin" / "systemctl"
+        stop.write_text("#!/bin/bash\n[ $1 != is-active ] || exit 3\nexit 5\n")
+        self.laptop.put_back()
+        self.assertEqual((self.folder / "front").read_text(), "tty2\n")
+
     def test_a_note_that_was_cut_short_does_not_count(self):
         self.settings.write_text("rate=300\n")
         (self.folder / "before.new").mkdir()
@@ -341,26 +357,41 @@ class Screen(unittest.TestCase):
                 with self.assertRaises(RigError):
                     target.screen_problem(wanted, panels, 0, light, 0, 0, 0)
 
-    def watch(self, *seen):
+    def watch(self, power=0.0, memory=0.0, looks=None):
+        """Each was dark from the time given on. `looks` are the times, if not every tenth of a second."""
         watch = target.Watch.__new__(target.Watch)
-        watch.seen = list(seen)
-        return watch.problem(10.0)
+        watch.seen = [(what, t, t < dark) for t in looks or [n / 10 for n in range(121)]
+                      for what, dark in (("power", power), ("memory", memory))]
+        return watch
 
     def test_it_was_off_before_the_words(self):
-        on = [("power", 1.0, True), ("memory", 1.0, True)]
-        self.assertEqual(self.watch(*on, ("memory", 9.0, False), ("power", 9.9, False)), "")
-        self.assertIn("the panel was on up to 100 ms", self.watch(*on, ("memory", 9.0, False), ("power", 10.1, False)))
-        self.assertIn("read up to 200 ms", self.watch(*on, ("memory", 10.2, False), ("power", 9.0, False)))
-        self.assertIn("all the time", self.watch(*on))
+        problem = lambda **dark: self.watch(**dark).problem(10.0, 12.0)  # noqa: E731
+        self.assertEqual(problem(), "")
+        self.assertEqual(problem(power=9.9, memory=9.0), "")
+        self.assertIn("the panel was on up to 100 ms", problem(power=10.1))
+        self.assertIn("read up to 200 ms", problem(memory=10.2))
+        self.assertIn("all the time", problem(power=13))
         # It came back for a moment.
-        self.assertIn("read up to 2000 ms", self.watch(("power", 1.0, False), ("memory", 1.0, False),
-                                                       ("memory", 11.0, True), ("memory", 12.0, False)))
+        watch = self.watch()
+        watch.seen = [(what, t, there or t == 11.0) for what, t, there in watch.seen]
+        self.assertIn("on up to 1100 ms", watch.problem(10.0, 12.0))
+
+    def test_what_was_not_seen_is_a_rig_problem(self):
+        every = [n / 10 for n in range(121)]
+        for looks in (every[:115], [t for t in every if not 5 < t < 6]):
+            with self.assertRaisesRegex(RigError, "not watched"):
+                self.watch(looks=looks).problem(10.0, 12.0)
 
     def test_the_words_are_compared_with_the_screen(self):
         group = runner.group_steps(script.parse('Test: x\nrestart Headland\nexpect "A"\nexpect the screen off').steps)[0]
-        group.utterances = [runner.Utterance(1, "A", there={"started": 7.0})]
-        group.watch = mock.Mock(problem=lambda said: f"at {said}")
-        self.assertEqual(runner.watch_problems(group), [(4, "at 7.0")])
+        group.utterances = [runner.Utterance(1, "A", there={"started": 7.0, "finished": 8.0})]
+        group.watch = mock.Mock(problem=lambda *times: f"at {times}")
+        self.assertEqual(runner.watch_problems(group), [(4, "at (7.0, 8.0)")])
+
+    def test_it_is_expected_only_where_it_can_be_checked(self):
+        for lines in ("restart the computer\nexpect \"A\"", "restart Headland\npress Down"):
+            with self.assertRaisesRegex(script.ScriptError, "line 4"):
+                script.parse(f"Test: x\n{lines}\nexpect the screen off")
 
 
 class KeyToSound(unittest.TestCase):
@@ -428,7 +459,7 @@ class Scripts(unittest.TestCase):
     def test_lines_that_would_not_be_checked_are_refused(self):
         for lines in ('expect interrupted "A"\nexpect "B"', 'expect "A"\nrestart Headland', 'expect unspoken "A"\npress Down',
                       'expect "A"\nexpect a sound', 'expect silence for 1 second\nexpect "A"',
-                      'expect the screen off\nexpect "A"', 'expect silence for 1 second\nexpect a sound',
+                      'expect the screen on\nexpect "A"', 'expect silence for 1 second\nexpect a sound',
                       'expect "A"\nexpect "B" within the key to sound limit', 'expect "A"\nexpect interrupted "B"'):
             with self.assertRaisesRegex(script.ScriptError, "line 4"):
                 script.parse("Test: x\nrestart Headland\n" + lines)

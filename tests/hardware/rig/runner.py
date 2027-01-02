@@ -143,11 +143,11 @@ def word_problems(group):
 
 def watch_problems(group):
     """The screen has to be off before the words begin, because they may say so."""
-    begun = [u.there["started"] for u in group.utterances if "started" in u.there]
-    if not group.watch or not begun:
+    if not group.watch:
         return []
     line = next(s.line for s in group.expected if s.text == "the screen off")
-    problem = group.watch.problem(begun[-1])
+    last = [u.there for u in group.utterances if "finished" in u.there][-1]
+    problem = group.watch.problem(last["started"], last["finished"])
     return [(line, problem)] if problem else []
 
 
@@ -183,7 +183,7 @@ class Runner:
                 clock = Clock(self.target)
                 boot_note = ""
             for group in groups:
-                if any(s.text == "the screen off" for s in group.expected) and group.action.kind != "restart computer":
+                if any(s.text == "the screen off" for s in group.expected):
                     group.watch = Watch(self.target)
                 if group.action.kind == "restart shell":
                     cut = any(s.kind == "sound" and s.interrupted for s in group.expected)
@@ -340,7 +340,7 @@ class Runner:
                 if traced != wanted:
                     fail(group.action.line, f"{group.action.text} was pressed: the trace should say {quote(wanted)}, "
                                             f"it says {quote(traced) or 'nothing'}")
-            problems = word_problems(group) + group.screen_problems + watch_problems(group)
+            problems = word_problems(group) + group.screen_problems or watch_problems(group)
             for line, text in problems:
                 fail(line, text)
             if problems or result.failures:

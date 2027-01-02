@@ -753,7 +753,7 @@ fn the_order_of_events_does_not_matter() {
     }
 }
 
-/// `cargo test --release -- --ignored any_order`, after a change to the screen.
+/// `cargo test --release -- --ignored does_not_matter`, after a change to the screen.
 #[test]
 #[ignore = "takes minutes"]
 fn the_order_of_events_does_not_matter_for_long() {
