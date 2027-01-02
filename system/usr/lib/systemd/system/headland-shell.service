@@ -1,0 +1,69 @@
+[Unit]
+Description=Headland speaking shell
+# As early as possible: before networks, logins and most other services. The
+# shell waits for the sound card by itself.
+DefaultDependencies=no
+After=systemd-sysusers.service systemd-udev-trigger.service
+Conflicts=shutdown.target
+Before=shutdown.target
+# Never give up on bringing speech back.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+ExecStart=/usr/lib/headland/headland-shell
+ExecStopPost=+/usr/lib/headland/after-shell
+# Settings of this machine, such as HEADLAND_AUDIO_DEVICE.
+EnvironmentFile=-/etc/headland/shell.env
+RuntimeDirectory=headland
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+
+Restart=always
+RestartSec=100ms
+# The shell says it is ready, and then that it is well, while its voice is
+# loaded and its sound device plays, or is not there, such as a screen that is
+# off. It stops saying so 2 seconds after the last answer of the device. If
+# words fail again and again, it ends by itself.
+TimeoutStartSec=15
+WatchdogSec=8
+TimeoutStopSec=5
+# 10 is how the shell asks for the computer to be shut down. If that fails, it
+# is started again like after any other end.
+SuccessExitStatus=10
+
+# The first text console is the shell's. The others stay as they are.
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+# Speech must not stutter when the computer is busy, and must be the last
+# thing to go when memory runs out.
+Nice=-10
+OOMScoreAdjust=-900
+
+# The shell needs a console, a sound card and nothing else.
+User=headland
+SupplementaryGroups=audio
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=sysinit.target

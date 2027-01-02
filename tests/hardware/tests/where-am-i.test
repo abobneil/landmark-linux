@@ -1,0 +1,21 @@
+Test: Where am I, with Insert and with Caps Lock
+
+restart Headland
+expect a sound within 3 seconds
+expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press Insert+Tab
+expect "Launcher, list. Notes, 1 of 4."
+press Caps Lock+Tab
+expect "Launcher, list. Notes, 1 of 4."
+press Enter
+expect "Notes. This is not built yet. Press Escape to go back."
+press Insert+Tab
+expect "Notes, document, opened from Launcher. Paragraph 1 of 1. This is not built yet. Press Escape to go back."
+press Escape
+expect "Launcher. Notes, 1 of 4."
+press End
+expect "Shut down, 4 of 4"
+press Enter
+expect "Shut down the computer? No, 1 of 2."
+press Caps Lock+Tab
+expect "Shut down the computer? Form, opened from Launcher. No, 1 of 2."

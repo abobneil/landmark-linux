@@ -1,0 +1,7 @@
+Test: Stopping speech
+
+restart Headland
+expect a sound within 3 seconds
+expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press Control
+expect silence for 1 second

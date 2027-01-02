@@ -1,0 +1,7 @@
+/target/
+# Settings of one machine: host names, devices, passwords.
+/local.env
+# Hardware tests: settings of one test bench, and what a run leaves behind
+tests/hardware/local.conf
+tests/hardware/results/
+__pycache__/

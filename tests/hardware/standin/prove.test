@@ -1,0 +1,9 @@
+Test: The mistake in the middle
+
+restart Headland
+expect a sound within 3 seconds
+expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
+press Down
+expect "Settings, 2 of 4"
+press Down
+expect "Help, 3 of 4"

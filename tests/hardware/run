@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Runs the hardware tests. See README.md.
+
+Takes the rig to the computer the KVM is plugged into, runs it there, and brings the results back.
+"""
+import io
+import shlex
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.dont_write_bytecode = True
+
+from rig import config  # noqa: E402
+
+settings = config.load(HERE)
+stamp = time.strftime("%Y%m%d-%H%M%S")
+results = HERE / "results" / stamp
+results.mkdir(parents=True)
+host = settings["HEADLAND_RIG_HOST"]
+arguments = [str(Path(a).resolve().relative_to(HERE)) if a.endswith(".test") else a for a in sys.argv[1:]]
+
+if not host:
+    code = subprocess.run([sys.executable, "-m", "rig", "--results", str(results), *arguments], cwd=HERE).returncode
+else:
+    bundle = io.BytesIO()
+    with tarfile.open(fileobj=bundle, mode="w") as tar:
+        for part in ("rig", "tests", "standin"):
+            tar.add(HERE / part, part, filter=lambda f: None if "__pycache__" in f.name else f)
+        merged = config.dump(settings).encode()  # settings from this computer's environment go along
+        info = tarfile.TarInfo("local.conf")
+        info.size = len(merged)
+        tar.addfile(info, io.BytesIO(merged))
+    folder = shlex.quote(f"{settings['HEADLAND_RIG_DIR']}/{stamp}")
+    subprocess.run(["ssh", host, f"mkdir -p {folder} && tar -x -C {folder}"], input=bundle.getvalue(), check=True)
+    command = shlex.join(["python3", "-B", "-m", "rig", *arguments])
+    code = subprocess.run(["ssh", host, f"cd {folder} && {command}"], stdin=subprocess.DEVNULL).returncode
+    packed = subprocess.run(["ssh", host, f"cd {folder} && tar -c results && rm -rf {folder}"],
+                            stdout=subprocess.PIPE, check=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(packed)) as tar:
+        for member in tar:
+            member.name = member.name.partition("/")[2]
+            if member.name:
+                tar.extract(member, results, filter="data")
+print(f"Results: {results}")
+sys.exit(code)

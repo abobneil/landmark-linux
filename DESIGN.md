@@ -1,6 +1,6 @@
 # Headland design
 
-This document records the design agreed for Headland in January 2027. Nothing described here is built yet. It says what Headland is meant to be, what has been decided, and what is still open.
+This document records the design agreed for Headland in January 2027. A first speaking shell exists, and most of what is described here is not built yet. It says what Headland is meant to be, what has been decided, and what is still open.
 
 ## The principle
 
@@ -20,7 +20,7 @@ On an ordinary desktop, an app draws a picture and a screen reader works out wha
 
 - **Structure comes first.** An app states what it contains and what can be done there.
 - **Speech and braille are produced directly from that structure.** Nothing is read off a screen.
-- **The picture on the screen is generated from the same structure.** It exists for a sighted helper, and it always shows the words being spoken. A helper therefore sees exactly what the owner hears.
+- **The picture on the screen is generated from the same structure.** It exists for a sighted helper. Captions can show the words being spoken, so that a helper sees exactly what the owner hears. They float over the picture in small text and disappear a few seconds after the speech ends. They are off in daily use, and come on during a help session or with a keyboard command.
 
 The shell follows these rules:
 
@@ -31,10 +31,11 @@ The shell follows these rules:
 - Help is available at every point.
 - Nothing takes focus away. Notifications wait in a queue and announce themselves with a sound.
 - It is built for expert speed and is never simplified for beginners.
+- One command turns the screen off and on. The display itself powers down, which saves battery and keeps what is on it private. The change is spoken, and "where am I" says when the screen is off. A setting decides whether the screen is on or off when the computer starts, and every restart follows it.
 
 No part of the interface counts as finished until the blind tester is faster in it than with a screen reader on Windows for the same task.
 
-The first release takes input from the keyboard only. Braille output is part of the design from the start, but Headland will not claim that braille works until a braille user has tested it.
+The first release takes input from the keyboard only. Using Headland by voice comes later. Braille output is part of the design from the start, but Headland will not claim that braille works until a braille user has tested it.
 
 ## What Headland owns and what it adopts
 
@@ -74,6 +75,15 @@ For a person who cannot see, a computer that stops speaking has stopped working.
 - The recovery environment is Headland's own speaking shell.
 - Everything works with no AI and no network connection.
 
+## Instant and small
+
+A wait without a sound is worse than a wait on a screen, because nothing shows that the computer is working.
+
+- The shell and every app are ready within 30 milliseconds of being started.
+- Every key press gets an audible response within 50 milliseconds. Work that takes longer says at once that it has started.
+- The shell and each app are one compiled file that brings what it needs, with few dependencies. Headland has no Electron apps, and nothing in it needs Node or Python to run.
+- Start time, memory and size have limits that are measured before every change is accepted. A limit may go down and never up.
+
 ## Security: nothing is trusted by default
 
 No person, program, agent, network or server is trusted by default. That includes helpers the owner has invited, the AI assistant, installed apps and Headland's own servers. Each must prove who it is, receives the least access the task needs for a limited time, and is logged where the owner can hear it.
@@ -111,7 +121,9 @@ The owner of the computer is always the final authority. There is no mode in whi
 
 ### Prompts that cannot be faked
 
-Security prompts use a reserved voice and sound that no app, helper or agent is able to produce. Approvals that matter need a key press on the physical keyboard, which a helper or an agent cannot send.
+Security prompts use a reserved voice and sound that no app, helper or agent is able to produce. Approvals that matter need a press on a physical control that the owner has set up, which a helper or an agent cannot send. In the first release that is the computer's own keyboard. Later a switch connected by cable counts just as much, but one connected by Bluetooth does not. A voice alone never approves anything serious.
+
+Nothing requires two keys at once: every key combination also has a way that needs only single presses.
 
 ### Signing in
 
@@ -140,6 +152,7 @@ These safeguards stand in for human code review:
 - Anything that touches speech, signing in, updates or remote help is reviewed by a different AI model, from a different company than the one that wrote it.
 - Headland does not write its own cryptography or sign-in mechanics.
 - The blind tester works with real software that is changed in response to what the tester finds, not with mock-ups.
+- A second agent that did not write a change reviews it for speed, needless code and new dependencies.
 - An independent human security review takes place before any public release.
 
 Headland is free software and nothing is sold: no paid edition, no paid support, no preloaded computers and no paid help or AI service.
@@ -152,7 +165,7 @@ No computer's firmware speaks today. Installing Headland therefore needs a sight
 
 ## What comes first
 
-1. A sealed image built on Debian starts on the development laptop, and Headland's shell speaks, with a launcher, settings, help, on-screen captions and a passing sound check.
+1. A sealed image built on Debian starts on the development laptop, and Headland's shell speaks, with a launcher, settings, help, on-screen captions, a command that turns the screen off and a passing sound check.
 2. The notes app, which is the blind tester's first test.
 3. Files and reading.
 4. The browser, the first large app.
@@ -161,11 +174,28 @@ No computer's firmware speaks today. Installing Headland therefore needs a sight
 
 The order after the second step may change with what the tester uses most.
 
+## Later: using Headland by voice
+
+An owner who chooses to can do everything by speaking, from opening an app to writing in it. For example: "Open Notes. Create a new note. Write today I read 1984. It was a great book. Tomorrow I'm going to read Moby Dick."
+
+- Voice is a choice and is off until the owner turns it on. The keyboard always works as well.
+- Each place already states what it contains and what can be done there. Spoken commands come from that same structure, so they work in every app and need no AI assistant.
+- Speech is recognized on the computer itself, without a network connection. Recordings are not kept.
+- The microphone listens only while the owner holds down a key. For longer dictation, one press starts it and another stops it. One sound says that it is listening and a different one that it has stopped.
+- There are two talk keys. One only writes and the other only gives commands, so Headland never guesses which was meant. After a command, the word "write" turns the rest into text. The blind tester also tries a version with one key before this is settled.
+- Headland reads back what it wrote and says what it did, because a wrong word cannot be seen. Correcting a word and undoing a command work by voice too.
+- Anything that can be undone, such as deleting a sentence, happens at once. Sending, deleting for good and shutting down ask first.
+- Passwords are not dictated unless the owner turns that on.
+- Someone who can use one switch, such as a large button or a foot pedal, uses it to start and stop listening and to approve. Someone who can use none starts listening with a spoken phrase. Their serious approvals need a second device that they control, because a voice can be recorded or imitated.
+
+The notes app is the first place to try it, once it works well from the keyboard.
+
 ## Not decided yet
 
 - The default voice and speech rate. Headland ships only voices it has the right to distribute. eSpeak NG is the starting default, and an owner may add a voice they have licensed.
 - Which computer is the first on the supported list.
 - How early braille must be proven.
+- How someone who can use no switch and has no second device gives serious approvals.
 
 ## Before any public release
 

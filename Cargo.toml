@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/abobneil/headland-os"
+publish = false
+
+[workspace.dependencies]
+headland-speech = { path = "crates/speech" }
+headland-structure = { path = "crates/structure" }
+libc = "0.2"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+# A panic anywhere must end the process, so that systemd brings speech back.
+panic = "abort"
+# Small, and faster to start. A crash still says in which line it happened.
+lto = true
+codegen-units = 1
+strip = true
