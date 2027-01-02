@@ -32,6 +32,7 @@ const V: u16 = 47;
 const H: u16 = 35;
 const F1: u16 = 59;
 const F2: u16 = 60;
+const HOME: u16 = 102;
 const END: u16 = 107;
 const DOWN: u16 = 108;
 const INSERT: u16 = 110;
@@ -111,7 +112,7 @@ impl<'a> Rig<'a> {
             settings.heard_device = Some(USUAL.into());
         }
         let mut preferences = Preferences::new(settings, USUAL, devices);
-        if preferences.is_device_chosen() && saved.did_hang(preferences.device()) {
+        if !preferences.is_usual(preferences.device()) && saved.did_hang(preferences.device()) {
             preferences.drop_device();
         }
         let save_events = send.clone();
@@ -167,7 +168,11 @@ impl<'a> Rig<'a> {
     fn until(&self, what: &str, condition: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !condition(self) {
-            assert!(Instant::now() < deadline, "waited in vain: {what}");
+            assert!(
+                Instant::now() < deadline,
+                "waited in vain: {what}\nheard: {:#?}",
+                self.texts("finished")
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -791,8 +796,8 @@ fn a_loss_does_not_hinder_a_person_who_goes_through_a_list() {
         rig.press(DOWN);
         assert_eq!(rig.shell.speaker().health(), Health::Working);
     }
-    rig.press(END);
-    rig.hears("Shut down, 4 of 4");
+    rig.press(HOME);
+    rig.hears("Notes, 1 of 4");
     assert_eq!(rig.texts("failed").len(), 1);
 }
 
@@ -977,7 +982,6 @@ fn a_sound_device_that_does_not_play_is_left_again() {
     rig.change_setting(5);
     rig.press(LEFT);
     rig.change_device(USUAL);
-    rig.change_device(USUAL);
     rig.hears("That sound device does not play. Back to Speakers or headphones.");
     rig.press(DOWN);
     rig.hears("Screen at startup, on, 7 of 7");
@@ -1005,6 +1009,41 @@ fn says_so_if_the_chosen_sound_device_is_gone() {
     rig.hears(&format!(
         "Headland restarted. {WORDS} Launcher, list. Notes, 1 of 4."
     ));
+}
+
+#[test]
+fn nobody_is_left_silent_while_any_device_plays() {
+    let folder = TempFolder::new();
+    let missing = FakeSound::MISSING;
+    std::fs::write(folder.join("settings"), format!("sound_device={missing}")).unwrap();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.change_device(USUAL);
+    let other = "Your sound device does not play. This is another one.";
+    rig.hears(&format!("{other} {HERE}"));
+    // What does not play is never the one to go back to.
+    rig.change_setting(5);
+    let returned = rig.lose_sound();
+    rig.take(returned);
+    rig.hears("Settings, list, opened from Launcher. Sound device, Jabra Link 380, 6 of 7.");
+    rig.press(LEFT);
+    rig.change_device(OTHER);
+    rig.after(11);
+    rig.change_device(USUAL);
+    rig.hears("No key was pressed. Back to Speakers or headphones.");
+
+    rig.press(ENTER);
+    rig.press(LEFT);
+    rig.change_device(OTHER);
+    rig.press(ENTER);
+    rig.hears("Kept. Screen.");
+    rig.sound.unplug(OTHER);
+    rig.change_device(USUAL);
+    let here = "Settings, list, opened from Launcher. Sound device, Screen, 6 of 7.";
+    rig.hears(&format!("{other} {here}"));
+    // Nor is this one the end of it.
+    rig.sound.unplug(USUAL);
+    rig.change_device(OTHER);
+    rig.hears(here);
 }
 
 #[test]

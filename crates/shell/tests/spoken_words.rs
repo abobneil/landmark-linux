@@ -368,8 +368,8 @@ fn another_sound_device_has_to_be_heard() {
         .press("right", &format!("Jabra Link 380. {QUESTION}"))
         .press("right", &format!("Speakers or headphones. {QUESTION}"))
         .press("right", &format!("Screen. {QUESTION}"));
-    assert_eq!(person.session.preferences().devices().wanted, OTHER);
-    assert_eq!(person.session.preferences().devices().safe, USUAL);
+    assert_eq!(person.session.preferences().sounding_device(), OTHER);
+    assert_eq!(person.session.preferences().devices(), [OTHER, USUAL]);
     person.press("enter", "Kept. Screen.").press(
         "insert+tab",
         "Settings, list, opened from Launcher. Sound device, Screen, 6 of 7.",
@@ -449,9 +449,9 @@ fn speech_can_be_brought_back_without_hearing_anything() {
     let mut person = Person::changing("Sound device", "Speakers or headphones");
     person.react("right");
     person.react("enter");
-    assert_eq!(person.session.preferences().devices().wanted, OTHER);
+    assert_eq!(person.session.preferences().sounding_device(), OTHER);
     person.press("insert+control+r", RESTORED);
-    assert_eq!(person.session.preferences().devices().wanted, USUAL);
+    assert_eq!(person.session.preferences().sounding_device(), USUAL);
 
     // Other settings stay as they are.
     let mut person = Person::changing("Punctuation", "some");

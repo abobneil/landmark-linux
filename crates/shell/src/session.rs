@@ -495,13 +495,15 @@ impl Session {
         self.remember(spoken::sentences(&["No key was pressed", &back]))
     }
 
-    /// The sound device that is being tried does not play.
-    pub fn device_failed(&mut self) -> String {
-        let back = self.change_preferences().cancel();
-        self.remember(spoken::sentences(&[
-            "That sound device does not play",
-            &back,
-        ]))
+    /// The speaker found sound on this device.
+    pub fn plays_on(&mut self, device: &str) {
+        self.change_preferences().go_to(device);
+    }
+
+    /// The sound device that is being tried does not play. This one does.
+    pub fn device_failed(&mut self, playing: &str) -> String {
+        let words = self.change_preferences().device_failed(playing);
+        self.remember(words)
     }
 
     /// The person went to another console in the middle of a change.

@@ -5,7 +5,6 @@
 //! speech can leave the person without any speech to undo it with, so there
 //! the shell brings the old value back when no key comes.
 
-use headland_speech::Devices;
 use headland_speech::alsa::SoundDevice;
 
 use crate::settings::{
@@ -50,10 +49,16 @@ pub const QUESTION: &str = "If you hear these words clearly, press Enter.";
 
 const RESTORED: &str = "Speech restored.";
 
+struct Tried {
+    setting: Setting,
+    before: Settings,
+    sounding_before: Vec<String>,
+}
+
 pub struct Preferences {
     now: Settings,
-    /// The setting that is being tried, and all settings before that.
-    tried: Option<(Setting, Settings)>,
+    /// The setting that is being tried, and what it was like before that.
+    tried: Option<Tried>,
     /// The last speech that the person used before they changed it.
     worked: Settings,
     /// Whether the last thing the person did was to change the rate by key.
@@ -61,6 +66,8 @@ pub struct Preferences {
     changing_rate: bool,
     /// The sound device of this computer's own setting.
     usual_device: String,
+    /// The device to play on, and the one that played before it.
+    sounding: Vec<String>,
     find_devices: fn() -> Vec<SoundDevice>,
     devices: Vec<SoundDevice>,
 }
@@ -71,7 +78,9 @@ impl Preferences {
         usual_device: &str,
         find_devices: fn() -> Vec<SoundDevice>,
     ) -> Self {
+        let device = settings.sound_device.as_deref().unwrap_or(usual_device);
         Self {
+            sounding: vec![device.into()],
             worked: settings.clone(),
             now: settings,
             tried: None,
@@ -89,42 +98,51 @@ impl Preferences {
 
     /// The settings to keep.
     pub fn kept(&self) -> &Settings {
-        self.tried.as_ref().map_or(&self.now, |(_, before)| before)
+        self.tried.as_ref().map_or(&self.now, |tried| &tried.before)
     }
 
+    /// The device that the person wants. It may not be the one that plays.
     pub fn device(&self) -> &str {
-        self.device_of(&self.now)
-    }
-
-    /// The present device, and the one to go back to if it does not play.
-    pub fn devices(&self) -> Devices {
-        let wanted = self.device();
-        let before = self.device_of(self.kept());
-        let safe = if before == wanted {
-            &self.usual_device
-        } else {
-            before
-        };
-        Devices {
-            wanted: wanted.into(),
-            safe: safe.into(),
-        }
-    }
-
-    /// Whether the person chose the sound device themselves.
-    pub fn is_device_chosen(&self) -> bool {
-        self.device() != self.usual_device
-    }
-
-    fn device_of<'a>(&'a self, settings: &'a Settings) -> &'a str {
-        settings
+        self.now
             .sound_device
             .as_deref()
             .unwrap_or(&self.usual_device)
     }
 
+    /// The device to play on now.
+    pub fn sounding_device(&self) -> &str {
+        &self.sounding[0]
+    }
+
+    /// The same, and after it those to try if it does not play: the one that
+    /// was heard last, and the computer's own.
+    pub fn devices(&self) -> Vec<String> {
+        let mut devices = self.sounding.clone();
+        if !devices.contains(&self.usual_device) {
+            devices.push(self.usual_device.clone());
+        }
+        devices
+    }
+
+    /// This device is the one to play on from now on. The speaker may have
+    /// gone there by itself.
+    pub fn go_to(&mut self, device: &str) {
+        self.sounding.retain(|other| other != device);
+        self.sounding.insert(0, device.into());
+        self.sounding.truncate(2);
+    }
+
+    /// Whether this is the sound device that the computer comes with.
+    pub fn is_usual(&self, device: &str) -> bool {
+        device == self.usual_device
+    }
+
     pub fn is_trying_device(&self) -> bool {
-        matches!(&self.tried, Some((Setting::SoundDevice, _)))
+        self.setting() == Some(Setting::SoundDevice)
+    }
+
+    fn setting(&self) -> Option<Setting> {
+        self.tried.as_ref().map(|tried| tried.setting)
     }
 
     pub fn is_trying(&self) -> bool {
@@ -133,7 +151,7 @@ impl Preferences {
 
     /// Whether the old value has to come back by itself.
     pub fn is_risky(&self) -> bool {
-        matches!(&self.tried, Some((setting, _)) if setting.can_silence())
+        self.setting().is_some_and(Setting::can_silence)
     }
 
     /// Looks which sound devices there are now. Too slow for every key press.
@@ -156,15 +174,19 @@ impl Preferences {
         if *setting == Setting::SoundDevice {
             self.look_for_devices();
         }
-        self.tried = Some((*setting, self.now.clone()));
+        self.tried = Some(Tried {
+            setting: *setting,
+            before: self.now.clone(),
+            sounding_before: self.sounding.clone(),
+        });
         let row = format!("{name}, {}", self.value(*setting));
         sentences(&[&row, "Enter to keep", "Escape to cancel"])
     }
 
     /// For a person who presses a key that does nothing here.
     pub fn still_trying(&self) -> String {
-        let value = match self.tried {
-            Some((setting, _)) => capitalised(&self.value(setting)),
+        let value = match self.setting() {
+            Some(setting) => capitalised(&self.value(setting)),
             None => String::new(),
         };
         sentences(&[&value, "Enter to keep", "Escape to cancel"])
@@ -173,12 +195,13 @@ impl Preferences {
     /// Forgets the chosen device, because it kept the shell from working.
     pub fn drop_device(&mut self) {
         self.now.sound_device = None;
+        self.sounding = vec![self.usual_device.clone()];
         self.worked.sound_device = None;
     }
 
     /// The next value up or down. Numbers end, the others go round.
     pub fn step(&mut self, more: bool) -> String {
-        let Some((setting, _)) = self.tried else {
+        let Some(setting) = self.setting() else {
             return String::new();
         };
         let now = &mut self.now;
@@ -208,8 +231,14 @@ impl Preferences {
             None => 0,
         };
         let device = &self.devices[next];
-        self.now.sound_device = Some(device.name.clone());
-        sentences(&[&device.words, QUESTION])
+        let (name, words) = (device.name.clone(), sentences(&[&device.words, QUESTION]));
+        // Those that are only passed on the way were not heard.
+        if let Some(tried) = &self.tried {
+            self.sounding.clone_from(&tried.sounding_before);
+        }
+        self.go_to(&name);
+        self.now.sound_device = Some(name);
+        words
     }
 
     fn place_of(&self, device: &str) -> Option<usize> {
@@ -217,7 +246,10 @@ impl Preferences {
     }
 
     pub fn keep(&mut self) -> String {
-        let Some((setting, before)) = self.tried.take() else {
+        let Some(Tried {
+            setting, before, ..
+        }) = self.tried.take()
+        else {
             return String::new();
         };
         if setting.can_silence() && before != self.now {
@@ -231,11 +263,28 @@ impl Preferences {
 
     /// Takes the old value back.
     pub fn cancel(&mut self) -> String {
-        let Some((setting, before)) = self.tried.take() else {
+        let device = self.tried.as_ref().map(|t| t.sounding_before[0].clone());
+        device.map_or(String::new(), |device| self.go_back_to(&device))
+    }
+
+    /// The sound device that is tried does not play, and this one does.
+    pub fn device_failed(&mut self, playing: &str) -> String {
+        let back = self.go_back_to(playing);
+        sentences(&["That sound device does not play", &back])
+    }
+
+    fn go_back_to(&mut self, device: &str) -> String {
+        let Some(tried) = self.tried.take() else {
             return String::new();
         };
-        self.now = before;
-        format!("Back to {}", self.value(setting))
+        self.now = tried.before;
+        self.sounding = tried.sounding_before;
+        self.go_to(device);
+        let back = match tried.setting {
+            Setting::SoundDevice => self.words_for(device),
+            setting => self.value(setting),
+        };
+        format!("Back to {back}")
     }
 
     /// Without the list, by key. That is kept at once.
@@ -244,10 +293,10 @@ impl Preferences {
             self.worked = self.now.clone();
         }
         let end = RATE.step(&mut self.now.rate, faster, ["Slowest", "Fastest"]);
-        if let Some((setting, before)) = &mut self.tried
-            && *setting != Setting::Rate
+        if let Some(tried) = &mut self.tried
+            && tried.setting != Setting::Rate
         {
-            before.rate = self.now.rate;
+            tried.before.rate = self.now.rate;
         }
         self.changing_rate = true;
         let value = self.value(Setting::Rate);
@@ -267,9 +316,10 @@ impl Preferences {
     /// speech that Headland came with. Asking again leads back, so nothing is
     /// lost by asking once too often.
     pub fn restore_speech(&mut self) -> String {
-        if let Some((_, before)) = self.tried.take() {
-            let was_changed = speech(&self.now) != speech(&before);
-            self.now = before;
+        if let Some(tried) = self.tried.take() {
+            let was_changed = speech(&self.now) != speech(&tried.before);
+            self.now = tried.before;
+            self.sounding = tried.sounding_before;
             if was_changed {
                 return RESTORED.into();
             }
@@ -283,7 +333,11 @@ impl Preferences {
         self.now.rate = speech.rate;
         self.now.volume = speech.volume;
         self.now.pitch = speech.pitch;
-        self.now.sound_device.clone_from(&speech.sound_device);
+        if self.now.sound_device != speech.sound_device {
+            self.now.sound_device.clone_from(&speech.sound_device);
+            let device = self.device().to_string();
+            self.go_to(&device);
+        }
         words.into()
     }
 
@@ -305,10 +359,14 @@ impl Preferences {
             Setting::Punctuation => word(&Punctuation::ALL, now.punctuation).into(),
             Setting::TypingEcho => word(&TypingEcho::ALL, now.typing_echo).into(),
             Setting::ScreenAtStartup => word(&SWITCH, now.screen_at_startup).into(),
-            Setting::SoundDevice => match self.place_of(self.device()) {
-                Some(index) => self.devices[index].words.clone(),
-                None => "not connected".into(),
-            },
+            Setting::SoundDevice => self.words_for(self.device()),
+        }
+    }
+
+    fn words_for(&self, device: &str) -> String {
+        match self.place_of(device) {
+            Some(index) => self.devices[index].words.clone(),
+            None => "not connected".into(),
         }
     }
 }

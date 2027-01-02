@@ -61,7 +61,7 @@ fn main() {
     let settings = Settings::load(state.as_deref());
     let screen_at_startup = settings.screen_at_startup;
     let mut preferences = Preferences::new(settings, &device, SoundDevice::all);
-    if preferences.is_device_chosen() && saved.did_hang(preferences.device()) {
+    if !preferences.is_usual(preferences.device()) && saved.did_hang(preferences.device()) {
         preferences.drop_device();
     }
     let volume = preferences.now().volume;

@@ -4,7 +4,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use headland_speech::{Devices, Health, Progress, Returned, Speaker};
+use headland_speech::{Health, Progress, Returned, Speaker};
 
 use crate::captions::Caption;
 use crate::keys::Keyboard;
@@ -70,13 +70,10 @@ pub struct Shell<M> {
     keeper: Keeper,
     /// What was given to the keeper last.
     kept: Settings,
-    /// What was given to the speaker last.
-    devices: Devices,
+    /// The device that the speaker plays on or goes to.
+    device: String,
     /// Whether the speaker is on its way to another device. Words wait for it.
     changing_device: bool,
-    /// Whether the sound comes from the safe device, because the other one does
-    /// not play.
-    on_safe_device: bool,
     last_key: Instant,
     messages: Messages,
     /// How far the last words were heard.
@@ -110,19 +107,20 @@ impl<M: Machine> Shell<M> {
             messages.add(message);
             greeting = Session::arrive;
         }
-        let (kept, devices, on_chosen_device) = {
+        let (kept, device, is_usual) = {
             let preferences = session.preferences();
+            let device = preferences.sounding_device();
             (
                 preferences.kept().clone(),
-                preferences.devices(),
-                preferences.is_device_chosen(),
+                device.to_string(),
+                preferences.is_usual(device),
             )
         };
         if saved.is_device_dropped() {
             messages.add(OTHER_DEVICE);
         }
-        if on_chosen_device {
-            saved.begin_device(&devices.wanted);
+        if !is_usual {
+            saved.begin_device(&device);
         }
         let mut shell = Self {
             session,
@@ -133,9 +131,8 @@ impl<M: Machine> Shell<M> {
             away: !in_front,
             keeper,
             kept,
-            devices,
+            device,
             changing_device: false,
-            on_safe_device: false,
             last_key: Instant::now(),
             messages,
             progress: Arc::default(),
@@ -219,22 +216,30 @@ impl<M: Machine> Shell<M> {
             Event::SettingsSaved { worked: true } => self.messages.remove(NOT_SAVED),
             Event::SettingsSaved { worked: false } => self.tell(NOT_SAVED),
             Event::SoundReturned(returned) => {
-                // The speaker has dropped all words from before.
-                self.speaker.returned(returned.generation);
-                self.messages.speech_ended();
-                let fell_back = returned.on_safe_device && !self.on_safe_device;
-                if self.on_safe_device && !returned.on_safe_device {
-                    self.messages.remove(OTHER_DEVICE);
+                if !self.speaker.returned(&returned) {
+                    return ControlFlow::Continue(());
                 }
-                self.on_safe_device = returned.on_safe_device;
+                // The speaker has dropped all words from before.
+                self.messages.speech_ended();
+                let before = std::mem::replace(&mut self.device, returned.device);
                 let changed = std::mem::take(&mut self.changing_device);
-                if fell_back && self.session.preferences().is_trying_device() {
-                    let words = self.session.device_failed();
-                    self.follow_preferences();
+                let (has_failed, is_wanted) = {
+                    let preferences = self.session.preferences();
+                    let is_other = self.device != preferences.sounding_device();
+                    (
+                        is_other && preferences.is_trying_device(),
+                        self.device == preferences.device(),
+                    )
+                };
+                if has_failed {
+                    let words = self.session.device_failed(&self.device);
                     self.say(&words);
                     return ControlFlow::Continue(());
                 }
-                if fell_back {
+                self.session.plays_on(&self.device);
+                if is_wanted {
+                    self.messages.remove(OTHER_DEVICE);
+                } else if self.device != before {
                     self.messages.add(OTHER_DEVICE);
                 }
                 if changed {
@@ -271,7 +276,7 @@ impl<M: Machine> Shell<M> {
             // This is another try.
             self.messages.remove(SHUT_DOWN_FAILED);
         }
-        if self.session.preferences().devices().wanted != self.devices.wanted {
+        if self.session.preferences().sounding_device() != self.device {
             // The device that answers has to open first.
             self.speaker.sound_working();
         }
@@ -312,17 +317,16 @@ impl<M: Machine> Shell<M> {
     /// and what the person wants to keep to the disk.
     fn follow_preferences(&mut self) {
         let preferences = self.session.preferences();
-        let devices = preferences.devices();
-        if devices.wanted != self.devices.wanted {
-            if preferences.is_device_chosen() {
-                self.saved.begin_device(&devices.wanted);
+        let device = preferences.sounding_device();
+        if device != self.device {
+            if !preferences.is_usual(device) {
+                self.saved.begin_device(device);
             }
+            self.device = device.into();
             self.changing_device = true;
-            self.on_safe_device = false;
             self.messages.remove(OTHER_DEVICE);
-            self.speaker.use_devices(devices.clone());
+            self.speaker.use_devices(preferences.devices());
         }
-        self.devices = devices;
         if *preferences.kept() != self.kept {
             self.kept = preferences.kept().clone();
             self.keeper.save(&self.kept);
