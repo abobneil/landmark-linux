@@ -622,16 +622,19 @@ fn waits_for_a_device_however_often_it_goes_away() {
     let folder = TempFolder::new();
     let mut rig = Rig::start(&folder, Device::Playing, true);
     rig.hears(GREETING);
+    let mut hold = rig.sound.hold_words(BUFFER + 2);
+    rig.press(F1);
     for round in 1..=7 {
-        let hold = rig.sound.hold_words(BUFFER + 2);
-        rig.press(F1);
         hold.wait();
         rig.sound.set(Device::Absent);
         drop(hold);
         rig.until("loss", |rig| rig.texts("failed").len() == round);
         let returned = rig.lose_sound();
+        // What it says now is what gets lost in the next round.
+        hold = rig.sound.hold_words(BUFFER + 2);
         rig.take(returned);
     }
+    drop(hold);
     assert!(!rig.ends());
     rig.press(DOWN);
     rig.hears("Settings, 2 of 4");
