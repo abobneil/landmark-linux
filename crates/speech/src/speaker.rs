@@ -41,7 +41,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::output::{Output, PIECE, Report};
-use crate::{Manner, NoSound, Sound, SpeechEvent, Trace, Voice, tones};
+use crate::progress::{Ahead, Progress};
+use crate::{Manner, NoSound, Part, Sound, SpeechEvent, Trace, Voice, tones};
 
 /// Quieter than this is silence at the start of an utterance, at half of the
 /// loudest volume.
@@ -89,7 +90,7 @@ struct Job {
     generation: u64,
     text: String,
     manner: Manner,
-    heard: Arc<AtomicBool>,
+    progress: Arc<Progress>,
 }
 
 /// Whether the person can hear anything.
@@ -168,6 +169,7 @@ impl Speaker {
                     shared: for_player,
                     inbox,
                     queue: VecDeque::new(),
+                    ahead: Ahead::new(),
                 };
                 player.run(loading, &first_sound(), last_id);
             })
@@ -184,23 +186,23 @@ impl Speaker {
         &self.shared.trace
     }
 
-    /// Queues words behind anything that is still to be said. The answer turns
-    /// true once the device has played them to the end.
-    pub fn say(&mut self, text: &str, manner: Manner) -> Arc<AtomicBool> {
+    /// Queues words behind anything that is still to be said. The answer tells
+    /// at any time how far the device has played them.
+    pub fn say(&mut self, text: &str, manner: Manner) -> Arc<Progress> {
         self.last_id += 1;
         self.shared
             .trace
             .speech(SpeechEvent::Queued, self.last_id, text);
-        let heard = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Progress::default());
         // The thread ends only by a panic, and that ends the whole process.
         let _ = self.messages.send(Message::Say(Job {
             id: self.last_id,
             generation: self.generation,
             text: text.into(),
             manner,
-            heard: heard.clone(),
+            progress: progress.clone(),
         }));
-        heard
+        progress
     }
 
     /// Plays on another device from now on. What is said before `on_return` is
@@ -264,6 +266,7 @@ struct Player<S, F> {
     shared: Arc<Shared>,
     inbox: Receiver<Message>,
     queue: VecDeque<Job>,
+    ahead: Ahead,
 }
 
 impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
@@ -355,9 +358,7 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
     }
 
     fn end(&self, event: SpeechEvent, job: &Job) {
-        if event == SpeechEvent::Finished {
-            job.heard.store(true, Ordering::Release);
-        }
+        job.progress.end(event == SpeechEvent::Finished);
         self.shared.trace.speech(event, job.id, &job.text);
         self.shared.done_up_to.store(job.id, Ordering::Release);
     }
@@ -367,7 +368,14 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
         let mut started = false;
         let mut played = Ok(());
         let silence = (SILENCE * job.manner.volume / 50).max(1) as u16;
-        let spoken = voice.speak(&job.text, job.manner, &mut |mut samples| {
+        let spoken = voice.speak(&job.text, job.manner, &mut |part| {
+            let mut samples = match part {
+                Part::Samples(samples) => samples,
+                Part::Word(word) => {
+                    self.ahead.add(self.output.given(), &job.text, word);
+                    return ControlFlow::Continue(());
+                }
+            };
             // Voices begin with silence that the person would have to wait
             // through.
             if !started {
@@ -382,6 +390,7 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
                 if played.is_err() {
                     return ControlFlow::Break(());
                 }
+                self.ahead.played(self.output.played(), &job.progress);
                 if !started {
                     started = true;
                     self.shared
@@ -394,6 +403,8 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
         if started && spoken.is_ok() && played.is_ok() {
             played = self.play_out(job);
         }
+
+        self.ahead.clear();
 
         let stopped = self.is_stopped(job);
         if stopped && started && played.is_ok() {
@@ -427,6 +438,7 @@ impl<S: Sound, F: FnMut(Returned)> Player<S, F> {
         let mut silence = 0;
         while self.output.waiting() + PIECE > silence && !self.is_stopped(job) {
             self.output.play(&[0; PIECE])?;
+            self.ahead.played(self.output.played(), &job.progress);
             silence += PIECE;
         }
         Ok(())
@@ -967,12 +979,53 @@ mod tests {
         let heard = rig.speaker.say("ab", Manner::default());
         hold.wait();
         assert_eq!(rig.events(), ["queued 1", "started 1"]);
-        assert!(!heard.load(Ordering::Acquire));
+        assert!(!heard.was_heard() && !heard.is_over());
         drop(hold);
         rig.speaker.wait(LONG);
         assert!(rig.has("finished 1"));
-        assert!(heard.load(Ordering::Acquire));
+        assert!(heard.was_heard() && heard.is_over());
         assert_eq!(rig.sound.heard(), "ab");
+    }
+
+    /// Eleven pieces of sound, with a letter of two bytes in each word.
+    const WORDS: &str = "éa bü cß";
+
+    #[test]
+    fn tells_which_word_is_heard() {
+        let mut rig = Rig::new(Device::Playing);
+        let progress = rig.speaker.say(WORDS, Manner::default());
+        rig.speaker.wait(LONG);
+        assert_eq!(&WORDS[progress.reached()..], "cß");
+        assert!(progress.is_over() && progress.was_heard());
+
+        // The device holds ten pieces, so it has words that nobody heard yet.
+        // The silence before them counts for nothing.
+        for (taken, word) in [(8, 0), (14, 0), (16, 4), (20, 8)] {
+            let mut rig = Rig::new(Device::Playing);
+            let hold = rig.sound.hold_words(taken);
+            let progress = rig.speaker.say(WORDS, Manner::default());
+            hold.wait();
+            assert_eq!(progress.reached(), word, "{taken} pieces taken");
+            assert!(!progress.is_over());
+            rig.speaker.stop();
+            drop(hold);
+            rig.speaker.wait(LONG);
+            assert!(progress.is_over() && !progress.was_heard());
+            assert!(progress.reached() <= word + 4, "{taken} pieces taken");
+        }
+    }
+
+    #[test]
+    fn words_that_are_lost_go_no_further() {
+        let mut rig = Rig::new(Device::Playing);
+        let hold = rig.sound.hold_words(16);
+        let progress = rig.speaker.say(WORDS, Manner::default());
+        hold.wait();
+        rig.sound.set(Device::Absent);
+        drop(hold);
+        rig.speaker.wait(LONG);
+        assert!(progress.is_over() && !progress.was_heard());
+        assert_eq!(progress.reached(), 4);
     }
 
     #[test]

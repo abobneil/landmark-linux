@@ -12,7 +12,7 @@ use std::ptr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::{Manner, SAMPLE_RATE, Voice};
+use crate::{Manner, Part, SAMPLE_RATE, Voice};
 
 // From espeak-ng/speak_lib.h, version 1.52.
 const AUDIO_OUTPUT_SYNCHRONOUS: c_int = 2;
@@ -23,7 +23,24 @@ const PARAMETER_RATE: c_int = 1;
 const PARAMETER_VOLUME: c_int = 2;
 const PARAMETER_PITCH: c_int = 3;
 
-type SynthCallback = unsafe extern "C" fn(*mut c_short, c_int, *mut c_void) -> c_int;
+const EVENT_LIST_END: c_int = 0;
+const EVENT_WORD: c_int = 1;
+
+#[repr(C)]
+struct Event {
+    kind: c_int,
+    _message: c_uint,
+    /// In characters. The first one is 1.
+    text_position: c_int,
+    _length: c_int,
+    _milliseconds: c_int,
+    /// In samples since the start of the text.
+    sample: c_int,
+    _user_data: *mut c_void,
+    _id: [c_char; 8],
+}
+
+type SynthCallback = unsafe extern "C" fn(*mut c_short, c_int, *const Event) -> c_int;
 
 #[link(name = "espeak-ng", kind = "static")]
 unsafe extern "C" {
@@ -132,22 +149,67 @@ impl Espeak {
     }
 }
 
-/// Where the callback sends samples, as a pointer to `Output` on the stack of
+/// What the callback works with, as a pointer to `Call` on the stack of
 /// `speak`. Zero outside a call.
-static OUTPUT: Mutex<usize> = Mutex::new(0);
+static CALL: Mutex<usize> = Mutex::new(0);
 
-type Output<'a> = &'a mut dyn FnMut(&[i16]) -> ControlFlow<()>;
+struct Call<'a> {
+    out: &'a mut dyn FnMut(Part) -> ControlFlow<()>,
+    /// How many samples came before.
+    samples: usize,
+    text: &'a str,
+    /// The part of the text that no word has begun in yet, and how many
+    /// characters came before it.
+    rest: std::str::Chars<'a>,
+    characters: usize,
+}
 
-unsafe extern "C" fn take_samples(samples: *mut c_short, count: c_int, _: *mut c_void) -> c_int {
-    let output = *OUTPUT.lock().unwrap() as *mut Output;
-    if samples.is_null() || count <= 0 || output.is_null() {
+impl Call<'_> {
+    fn take(&mut self, mut samples: &[i16], events: &[Event]) -> ControlFlow<()> {
+        for event in events.iter().filter(|event| event.kind == EVENT_WORD) {
+            let before = (event.sample as usize).saturating_sub(self.samples);
+            let (old, new) = samples.split_at(before.min(samples.len()));
+            self.hand_over(old)?;
+            samples = new;
+            let position = (event.text_position as usize).saturating_sub(1);
+            while self.characters < position && self.rest.next().is_some() {
+                self.characters += 1;
+            }
+            // In some phrases, such as "déjà vu", the library is a few
+            // letters off.
+            let before = &self.text[..self.text.len() - self.rest.as_str().len()];
+            let start = before.rfind(' ').map_or(0, |space| space + 1);
+            (self.out)(Part::Word(start))?;
+        }
+        self.hand_over(samples)
+    }
+
+    fn hand_over(&mut self, samples: &[i16]) -> ControlFlow<()> {
+        self.samples += samples.len();
+        if samples.is_empty() {
+            return ControlFlow::Continue(());
+        }
+        (self.out)(Part::Samples(samples))
+    }
+}
+
+unsafe extern "C" fn take_samples(
+    samples: *mut c_short,
+    count: c_int,
+    events: *const Event,
+) -> c_int {
+    let call = *CALL.lock().unwrap() as *mut Call;
+    if samples.is_null() || count <= 0 || events.is_null() || call.is_null() {
         return 0;
     }
-    // SAFETY: the library promises `count` samples. `output` is valid, because
-    // the library calls back only while `speak` is waiting for it.
+    // SAFETY: the library promises `count` samples, and events up to one of the
+    // kind that ends the list. `call` is valid, because the library calls back
+    // only while `speak` is waiting for it.
     let flow = unsafe {
         let samples = std::slice::from_raw_parts(samples, count as usize);
-        (*output)(samples)
+        let length = (0..).take_while(|index| (*events.add(*index)).kind != EVENT_LIST_END);
+        let events = std::slice::from_raw_parts(events, length.count());
+        (*call).take(samples, events)
     };
     // One tells the library to stop.
     flow.is_break().into()
@@ -158,13 +220,19 @@ impl Voice for Espeak {
         &mut self,
         text: &str,
         manner: Manner,
-        out: &mut dyn FnMut(&[i16]) -> ControlFlow<()>,
+        out: &mut dyn FnMut(Part) -> ControlFlow<()>,
     ) -> Result<(), String> {
+        let mut call = Call {
+            out,
+            samples: 0,
+            text,
+            rest: text.chars(),
+            characters: 0,
+        };
         // The text ends at the first zero byte for the library.
         let text = CString::new(text.replace('\0', " ")).expect("zero bytes were replaced");
-        let mut out: Output = out;
-        *OUTPUT.lock().unwrap() = &raw mut out as usize;
-        // SAFETY: `text` and `out` outlive the call, which returns only when
+        *CALL.lock().unwrap() = &raw mut call as usize;
+        // SAFETY: `text` and `call` outlive the call, which returns only when
         // all sound has been handed over.
         let (set, result) = unsafe {
             // 100 is the normal volume for the library, and 200 the loudest.
@@ -183,7 +251,7 @@ impl Voice for Espeak {
             );
             (set, result)
         };
-        *OUTPUT.lock().unwrap() = 0;
+        *CALL.lock().unwrap() = 0;
         if (set, result) != (0, 0) {
             return Err(format!("eSpeak NG could not speak ({set}, {result})"));
         }
@@ -207,8 +275,10 @@ mod tests {
         let length = |voice: &mut Espeak, text, speed| {
             let mut count = 0;
             voice
-                .speak(text, at(speed), &mut |samples| {
-                    count += samples.len();
+                .speak(text, at(speed), &mut |part| {
+                    if let Part::Samples(samples) = part {
+                        count += samples.len();
+                    }
                     ControlFlow::Continue(())
                 })
                 .unwrap();
@@ -230,7 +300,10 @@ mod tests {
                 pitch,
                 ..Manner::default()
             };
-            let out = &mut |samples: &[i16]| {
+            let out = &mut |part: Part| {
+                let Part::Samples(samples) = part else {
+                    return ControlFlow::Continue(());
+                };
                 peak = samples
                     .iter()
                     .map(|s| s.unsigned_abs())
@@ -249,12 +322,42 @@ mod tests {
 
         let mut pieces = 0;
         voice
-            .speak("Settings, 2 of 4", at(175), &mut |_| {
-                pieces += 1;
+            .speak("Settings, 2 of 4", at(175), &mut |part| {
+                pieces += usize::from(matches!(part, Part::Samples(_)));
                 ControlFlow::Break(())
             })
             .unwrap();
-        assert_eq!(pieces, 1);
+        assert!(pieces <= 1);
+
+        // It tells where its words begin, in the text and in the sound.
+        for speed in [175, 450] {
+            let text = "Café, señor Müller. 12 of 4";
+            let (mut count, mut words) = (0, Vec::new());
+            voice
+                .speak(text, at(speed), &mut |part| {
+                    match part {
+                        Part::Word(start) => words.push((&text[start..], count)),
+                        Part::Samples(samples) => count += samples.len(),
+                    }
+                    ControlFlow::Continue(())
+                })
+                .unwrap();
+            let starts: Vec<&str> = words
+                .iter()
+                .map(|(rest, _)| rest.split(' ').next().unwrap())
+                .collect();
+            assert_eq!(starts, ["Café,", "señor", "Müller.", "12", "of", "4"]);
+            // Each of them takes some time, and the last one too.
+            let times = words.iter().map(|(_, at)| *at).chain([count]);
+            assert!(
+                times
+                    .collect::<Vec<_>>()
+                    .windows(2)
+                    .all(|w| w[0] + 500 < w[1]),
+                "{words:?}"
+            );
+        }
+
         // A stop must not damage what comes next.
         // The library varies the length by a few samples from one time to the next.
         let again = length(&mut voice, "Settings, 2 of 4", 175);

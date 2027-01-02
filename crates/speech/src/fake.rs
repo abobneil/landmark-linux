@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::alsa::SoundDevice;
-use crate::{Manner, NoSound, SAMPLE_RATE, Sound, Voice};
+use crate::{Manner, NoSound, Part, SAMPLE_RATE, Sound, Voice};
 
 /// A new folder that nobody else can use. It is there as long as this is.
 pub struct TempFolder(PathBuf);
@@ -46,7 +46,7 @@ impl Drop for TempFolder {
 /// The fake voice makes this many samples for each letter.
 const LETTER: usize = SAMPLE_RATE as usize / 200;
 
-/// "Speaks" each letter as one value, after some silence.
+/// "Speaks" each byte as one value, after some silence.
 pub struct FakeVoice;
 
 impl FakeVoice {
@@ -61,16 +61,27 @@ impl Voice for FakeVoice {
         &mut self,
         text: &str,
         _manner: Manner,
-        out: &mut dyn FnMut(&[i16]) -> ControlFlow<()>,
+        out: &mut dyn FnMut(Part) -> ControlFlow<()>,
     ) -> Result<(), String> {
-        if out(&[0; LETTER * 2]).is_break() || text == Self::MUTE {
+        let mut word = text.len();
+        if out(Part::Samples(&[0; LETTER * 2])).is_break() || text == Self::MUTE {
             return Ok(());
         }
         if text == Self::FAILS {
             return Err("the fake voice fails".into());
         }
-        for byte in text.bytes() {
-            if out(&[i16::from(byte) * 100; LETTER]).is_break() {
+        for (index, byte) in text.bytes().enumerate() {
+            // A word begins after each space.
+            let before = &text.as_bytes()[..index];
+            let start = before
+                .iter()
+                .rposition(|b| *b == b' ')
+                .map_or(0, |space| space + 1);
+            if start != word {
+                word = start;
+                let _ = out(Part::Word(word));
+            }
+            if out(Part::Samples(&[i16::from(byte) * 100; LETTER])).is_break() {
                 break;
             }
         }

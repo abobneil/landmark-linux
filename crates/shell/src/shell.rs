@@ -2,10 +2,9 @@
 
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use headland_speech::{Devices, Health, Returned, Speaker};
+use headland_speech::{Devices, Health, Progress, Returned, Speaker};
 
 use crate::keys::Keyboard;
 use crate::picture::Picture;
@@ -66,8 +65,8 @@ pub struct Shell<M> {
     /// What the person must know. It comes before all other words until they
     /// were heard to the end once.
     notices: Vec<&'static str>,
-    /// Whether the last words were heard to the end.
-    heard: Arc<AtomicBool>,
+    /// How far the last words were heard.
+    progress: Arc<Progress>,
     /// How to greet a person who was away at the start, once they come back.
     greeting: Option<Greeting>,
 }
@@ -133,7 +132,7 @@ impl<M: Machine> Shell<M> {
             on_safe_device: false,
             last_key: Instant::now(),
             notices,
-            heard: Arc::default(),
+            progress: Arc::default(),
             greeting: Some(greeting),
         };
         if in_front {
@@ -167,7 +166,7 @@ impl<M: Machine> Shell<M> {
 
     /// Whether the last words were heard to the end.
     pub fn was_heard(&self) -> bool {
-        self.heard.load(Ordering::Acquire)
+        self.progress.was_heard()
     }
 
     /// Notes the position as one that is safe to come back to.
@@ -318,7 +317,7 @@ impl<M: Machine> Shell<M> {
         self.forget_heard_notices();
         self.notices.push(notice);
         // It was not in the words before, whether or not they were heard.
-        self.heard = Arc::default();
+        self.progress = Arc::default();
     }
 
     fn forget_heard_notices(&mut self) {
@@ -339,7 +338,7 @@ impl<M: Machine> Shell<M> {
             self.session.said(&words);
             words
         };
-        self.heard = if self.changing_device {
+        self.progress = if self.changing_device {
             Arc::default()
         } else {
             self.speaker.say(&words, self.session.manner())
