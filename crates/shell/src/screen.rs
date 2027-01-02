@@ -3,8 +3,9 @@
 //!
 //! The thread always works on the newest request and keeps at it until the
 //! screen is as the person wants it. Then it answers, and for a screen that is
-//! off it goes on looking. That an answer is missing is for the shell to notice,
-//! see `light.rs`. While the screen is to be off nothing is ever drawn.
+//! off it goes on looking, and takes the answer back once it is not so. That an
+//! answer is missing is for the shell to notice, see `light.rs`. While the
+//! screen is to be off nothing is ever drawn.
 
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use headland_shell::captions::{self, Caption};
 use headland_shell::drawing::Layout;
-use headland_shell::light::{PATIENCE, PATIENCE_AT_START, Request};
+use headland_shell::light::{PATIENCE_AT_START, Request};
 use headland_shell::picture::Picture;
 use headland_shell::shell::Event;
 
@@ -184,35 +185,44 @@ impl<D: Display> Worker<D> {
 
     fn act(&mut self, now: Instant) {
         self.let_caption_go(now);
-        if !self.request.in_front || !self.display.is_in_front() {
-            // The other consoles are always shown. The way back is a new
-            // request, and for that everything is drawn again.
-            self.light_again();
-            return;
-        }
-        let result = if self.request.on {
-            self.turn_on()
-        } else {
-            self.turn_off(now)
-        };
-        let Err(problem) = result else {
+        let Err(problem) = self.try_to(now) else {
             (self.failing_since, self.complained) = (None, false);
             if !self.is_done {
                 self.answer(true);
             }
             return;
         };
-        // If it ends soon, there is nothing to tell.
-        let since = *self.failing_since.get_or_insert(now);
-        let failing = now.saturating_duration_since(since);
-        if failing >= PATIENCE && self.is_done && !self.request.on {
+        if self.is_done && !self.request.on {
             self.answer(false);
         }
         // Without a screen everything else goes on. One line is enough.
-        if failing >= PATIENCE_AT_START && !std::mem::replace(&mut self.complained, true) {
+        let since = *self.failing_since.get_or_insert(now);
+        let failing = now.saturating_duration_since(since);
+        if failing >= PATIENCE_AT_START
+            && self.request.in_front
+            && !std::mem::replace(&mut self.complained, true)
+        {
             let wanted = if self.request.on { "on" } else { "off" };
             eprintln!("the screen is not {wanted}: {problem}");
         }
+    }
+
+    /// Fails unless the screen is as requested.
+    fn try_to(&mut self, now: Instant) -> io::Result<()> {
+        if !self.request.in_front || !self.display.is_in_front() {
+            // The other consoles are always shown. The way back is a new
+            // request, and for that everything is drawn again.
+            self.light_again();
+            return Err(interrupted());
+        }
+        if self.request.on {
+            self.turn_on()?;
+        } else {
+            self.turn_off(now)?;
+        }
+        // The very last question. What was found out about another console
+        // says nothing about this one.
+        self.check_go_on()
     }
 
     fn answer(&mut self, worked: bool) {
@@ -226,6 +236,13 @@ impl<D: Display> Worker<D> {
     fn may_go_on(&self) -> bool {
         self.shared.newest.load(Ordering::Acquire) == self.request.number
             && self.display.is_in_front()
+    }
+
+    fn check_go_on(&self) -> io::Result<()> {
+        if !self.may_go_on() {
+            return Err(interrupted());
+        }
+        Ok(())
     }
 
     /// Fails unless nobody can read anything now.
@@ -268,6 +285,8 @@ impl<D: Display> Worker<D> {
             others_too: self.display.sound_is_elsewhere(),
             plugged_in: names.collect(),
         };
+        // Another console keeps its light.
+        self.check_go_on()?;
         if let Some((off, old)) = &mut self.off {
             let power = check_power(&screens?, old.others_too);
             if *old == reasons && power.is_ok() {
@@ -311,8 +330,10 @@ impl<D: Display> Worker<D> {
         self.light_again();
         // The picture comes also if nobody knows about the light. At the start
         // of the computer there is a screen before its real driver.
+        let drawn = self.draw();
+        // Only now, because to draw takes a while.
         let light = if self.is_done { Ok(()) } else { self.light() };
-        self.draw().and(light)
+        drawn.and(light)
     }
 
     fn light(&mut self) -> io::Result<()> {

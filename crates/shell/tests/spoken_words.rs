@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use headland_shell::keys::Keyboard;
+use headland_shell::light::PATIENCE;
 use headland_shell::preferences::Preferences;
 use headland_shell::session::{Effect, Reaction, Session};
 use headland_shell::settings::{RATE, Settings, TypingEcho};
@@ -1008,7 +1009,11 @@ fn screen_off_and_on() {
     };
     let answer = |person: &mut Person, worked| {
         let light = &mut person.session.light;
-        light.answer(light.request().number, worked, now).unwrap()
+        if worked {
+            light.answer(light.request().number, true, now).unwrap()
+        } else {
+            light.tick(now + PATIENCE * 2).unwrap()
+        }
     };
     turn(&mut person, false);
     assert_eq!(answer(&mut person, true), "Screen off");

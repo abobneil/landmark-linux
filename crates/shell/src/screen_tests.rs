@@ -306,13 +306,13 @@ fn off_is_not_said_while_anything_is_left_or_not_known() {
         let answers: Vec<_> = (0..3).flat_map(|_| steps.after(500)).collect();
         assert_eq!(answers, [(2, true)]);
         assert!(steps.is_dark());
-        // Once it was off, a short fault is nothing to tell, and a long one is.
+        // Once it was off, the shell knows at once that it may not be.
         *fault(&mut steps.fake.get().faults) = true;
         steps.fake.get().memory += 1;
         steps.fake.get().panel_is_on = true;
-        assert_eq!(steps.after(500), []);
+        assert_eq!(steps.after(500), [(2, false)]);
         let answers: Vec<_> = (0..10).flat_map(|_| steps.after(500)).collect();
-        assert_eq!(answers, [(2, false)]);
+        assert_eq!(answers, []);
         *fault(&mut steps.fake.get().faults) = false;
         let answers: Vec<_> = (0..3).flat_map(|_| steps.after(500)).collect();
         assert_eq!(answers, [(2, true)]);
@@ -340,8 +340,9 @@ fn off_is_not_said_if_the_memory_changes_while_the_power_goes() {
 
 #[test]
 fn off_is_not_said_if_anything_changes_at_any_moment_before() {
-    let changes: [fn(&mut Computer); 2] = [
+    let changes: [fn(&mut Computer); 3] = [
         |computer| (computer.memory, computer.readable) = (computer.memory + 1, true),
+        |computer| (computer.front, computer.readable) = (OTHER, true),
         |computer| computer.panel_is_on = true,
     ];
     // Runs the change at this call to the display, and tells how many there were.
@@ -361,7 +362,9 @@ fn off_is_not_said_if_anything_changes_at_any_moment_before() {
         let was_said = steps.after(0) == [(2, true)];
         assert!(!was_said || steps.is_dark(), "call {moment}");
         let calls = calls.get();
-        if !was_said {
+        if steps.fake.get().front == OTHER {
+            assert!(!was_said, "call {moment}");
+        } else if !was_said {
             let answers: Vec<_> = (0..3).flat_map(|_| steps.after(500)).collect();
             assert_eq!(answers, [(2, true)], "call {moment}");
             assert!(steps.is_dark());
@@ -371,9 +374,10 @@ fn off_is_not_said_if_anything_changes_at_any_moment_before() {
     let calls = run(|_| (), 0);
     for moment in 0..calls {
         run(changes[0], moment);
+        run(changes[1], moment);
         // The very last call is no longer about the power.
         if moment + 1 < calls {
-            run(changes[1], moment);
+            run(changes[2], moment);
         }
     }
 }
@@ -388,6 +392,39 @@ fn another_console_keeps_its_light_before_the_shell_knows_of_it() {
     assert_eq!(steps.after(0), []);
     assert_eq!(steps.fake.get().holders, 0);
     assert!(steps.fake.get().panel_is_on);
+
+    // The same if it comes while the picture is made black.
+    let mut steps = Steps::new();
+    steps.ask(true);
+    steps.after(0);
+    steps.ask(false);
+    let fake = steps.fake.clone();
+    let hook = move || fake.get().front = OTHER;
+    *steps.fake.hook.borrow_mut() = Some(Box::new(hook));
+    assert_eq!(steps.after(0), []);
+    assert!(steps.fake.get().panel_is_on);
+}
+
+#[test]
+fn on_is_not_said_if_the_light_goes_while_the_picture_is_drawn() {
+    let mut steps = Steps::new();
+    steps.ask(false);
+    steps.after(0);
+    steps.ask(true);
+    let (fake, calls) = (steps.fake.clone(), Cell::new(0));
+    let hook = move || {
+        // In the middle of the three lines.
+        if calls.replace(calls.get() + 1) == 2 {
+            assert!(fake.get().readable);
+            fake.get().panel_is_on = false;
+            fake.get().faults.light = 1;
+        }
+    };
+    *steps.fake.hook.borrow_mut() = Some(Box::new(hook));
+    assert_eq!(steps.after(0), []);
+    assert_eq!(steps.worker.pause(), NEXT_TRY);
+    assert_eq!(steps.after(200), [(2, true)]);
+    assert!(steps.fake.get().readable && steps.fake.get().panel_is_on);
 }
 
 #[test]
@@ -649,7 +686,6 @@ impl World {
     }
 
     fn deliver(&self) -> bool {
-        self.queue.borrow_mut().extend(self.answers.try_iter());
         let Some(event) = self.queue.borrow_mut().pop_front() else {
             return false;
         };
@@ -670,6 +706,27 @@ impl World {
     fn tick(&self, later: Duration) {
         self.shell.borrow_mut().tick(Instant::now() + later);
         self.listen();
+    }
+
+    /// Lets the worker work. What it answers has to be true at this moment.
+    fn work(&self, worker: &mut Worker<Fake>, now: Instant) {
+        worker.take(Duration::ZERO);
+        worker.act(now);
+        for answer in self.answers.try_iter() {
+            let computer = self.computer();
+            if let Event::ScreenTurned { request, worked } = answer
+                && request == computer.request.number
+                && worked
+            {
+                let on = computer.request.on;
+                assert_eq!(computer.front, OWN, "answered for another console");
+                assert_eq!(computer.panel_is_on, on);
+                // After a short look at another console the kernel has cleared
+                // the picture. It comes again once the shell hears of that.
+                assert!(on || !computer.readable, "off, and readable");
+            }
+            self.queue.borrow_mut().push_back(answer);
+        }
     }
 
     /// A screen that did not go on counts as off.
@@ -706,7 +763,8 @@ impl World {
             14 if self.below(4) == 0 => {
                 let mut computer = self.computer();
                 computer.memory = (computer.memory + 1) % 8;
-                computer.readable = true;
+                // The kernel lights another memory too.
+                (computer.readable, computer.panel_is_on) = (true, true);
             }
             15 if self.below(4) == 0 => {
                 let faults = Faults {
@@ -734,8 +792,8 @@ impl World {
             self.look_at_the_front();
             while self.deliver() {}
             for half in 0..2 {
-                worker.take(Duration::ZERO);
-                worker.act(settled + Duration::from_millis(second * 1000 + half * 500));
+                let now = settled + Duration::from_millis(second * 1000 + half * 500);
+                self.work(worker, now);
                 while self.deliver() {}
             }
             // Two time limits: after that of "on" comes that of "off".
@@ -774,9 +832,8 @@ fn in_any_order(seed: u64, rounds: u32) {
         for _ in 0..world.below(60) {
             world.something_happens();
             if world.below(3) == 0 {
-                worker.take(Duration::ZERO);
                 let later = Duration::from_millis(world.below(3) * 2000);
-                worker.act(Instant::now() + later);
+                world.work(&mut worker, Instant::now() + later);
             }
         }
         let is_healthy = world.below(3) > 0;

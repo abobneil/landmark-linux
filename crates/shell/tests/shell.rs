@@ -40,6 +40,7 @@ const UP: u16 = 103;
 const DOWN: u16 = 108;
 const R: u16 = 19;
 const S: u16 = 31;
+const TAB: u16 = 15;
 const INSERT: u16 = 110;
 
 #[derive(Default)]
@@ -550,13 +551,13 @@ fn a_failure_keeps_the_screen_as_the_person_wants_it() {
     // From the key press on, and not only once it is off.
     rig.turn_screen();
     assert!(!screen(true));
-    rig.screen_answers(false);
+    rig.after(4);
     assert!(!screen(true));
     rig.turn_screen();
     assert_eq!(rig.screen(), (true, true));
     assert!(screen(false));
     // It did not go on, so it goes off again.
-    rig.screen_answers(false);
+    rig.after(4);
     assert_eq!(rig.screen(), (false, true));
     assert!(!screen(true));
     // A note that was cut short.
@@ -638,6 +639,27 @@ fn an_old_answer_about_the_screen_is_not_said() {
     rig.hears(HERE);
     rig.screen_answers(true);
     rig.hears("Screen off");
+}
+
+#[test]
+fn where_am_i_does_not_call_the_screen_off_once_that_is_not_certain() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    rig.turn_screen();
+    rig.screen_answers(true);
+    rig.hears("Screen off");
+    rig.screen_answers(false);
+    press_all(&mut rig, &[INSERT, TAB]);
+    rig.hears(HERE);
+    // Dark again in time: true again, and nothing new.
+    rig.screen_answers(true);
+    rig.after(4);
+    press_all(&mut rig, &[INSERT, TAB]);
+    rig.hears(&format!("{HERE} Screen off."));
+    rig.screen_answers(false);
+    rig.after(4);
+    rig.hears(SCREEN_ON);
 }
 
 #[test]
@@ -1471,7 +1493,7 @@ fn a_message_that_came_without_sound_is_said_when_sound_returns() {
     rig.hears(GREETING);
     rig.turn_screen();
     rig.without_sound();
-    rig.screen_answers(false);
+    rig.after(4);
     rig.take(settings_saved(false));
     rig.with_sound();
     let words = format!("{NOT_SAVED} {HERE} {SCREEN_ON}");
@@ -1494,7 +1516,7 @@ fn that_the_screen_did_not_go_on_is_said_although_it_goes_off_again() {
         rig.turn_screen();
         rig.turn_screen();
         rig.without_sound();
-        rig.screen_answers(false);
+        rig.after(4);
         rig.screen_answers(true);
         if asks_again {
             rig.turn_screen();
@@ -1597,7 +1619,7 @@ fn a_message_that_is_no_longer_true_is_not_said() {
     rig.hears(GREETING);
     rig.turn_screen();
     rig.without_sound();
-    rig.screen_answers(false);
+    rig.after(4);
     rig.take(settings_saved(false));
     rig.take(settings_saved(true));
     rig.screen_answers(true);
@@ -1705,7 +1727,12 @@ impl Chance<'_> {
             }
             _ => {}
         }
+        let is_doubt = matches!(event, Event::ScreenTurned { worked: false, .. });
         let result = self.rig.shell.take(event);
+        if is_doubt {
+            // Only a doubt that lasts is told.
+            self.rig.after(4);
+        }
         self.look();
         result
     }

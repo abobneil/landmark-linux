@@ -59,7 +59,7 @@ pub enum Event {
     },
     /// The sound devices that there are now.
     DevicesFound(Vec<SoundDevice>),
-    /// Whether the screen is as this request wants it.
+    /// Whether the screen is as this request wants it, or not any more.
     ScreenTurned {
         request: u64,
         worked: bool,
