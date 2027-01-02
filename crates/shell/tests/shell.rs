@@ -103,7 +103,10 @@ impl<'a> Rig<'a> {
         if !folder.join("settings").exists() {
             settings.heard_device = Some(USUAL.into());
         }
-        let mut preferences = Preferences::new(settings, USUAL, devices);
+        let mut preferences = Preferences::new(settings, USUAL, {
+            let send = send.clone();
+            move || _ = send.send(Event::DevicesFound(devices()))
+        });
         if !preferences.is_usual(preferences.device()) && saved.did_hang(preferences.device()) {
             preferences.drop_device();
         }
@@ -896,6 +899,9 @@ impl Rig<'_> {
     fn change_setting(&mut self, row: usize) {
         self.press(DOWN);
         self.press(ENTER);
+        while let Ok(event) = self.returns.try_recv() {
+            self.take(event);
+        }
         (0..row).for_each(|_| self.press(DOWN));
         self.press(ENTER);
     }
@@ -1010,7 +1016,8 @@ fn words_wait_for_a_new_sound_device() {
     rig.after(0);
     drop(rig);
     let rig = Rig::start(&folder, Device::Playing, true);
-    rig.hears("Headland restarted. Settings. Sound device, Screen, 6 of 7.");
+    // The first words do not wait until the device has been looked up.
+    rig.hears("Headland restarted. Settings. Sound device, 6 of 7.");
     assert_eq!(rig.sound.name(), OTHER);
 }
 
@@ -1082,6 +1089,49 @@ fn the_question_about_a_device_is_said_on_that_device() {
     ));
     rig.press(ENTER);
     rig.saved_settings(&format!("heard_device={USUAL}\n"));
+}
+
+#[test]
+fn nothing_waits_while_the_shell_looks_for_sound_devices() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.hears(GREETING);
+    rig.press(DOWN);
+    rig.press(ENTER);
+    rig.hears("Settings. Speech rate, 175 words a minute, 1 of 7.");
+    (0..5).for_each(|_| rig.press(DOWN));
+    rig.hears("Sound device, 6 of 7");
+    let found = rig.returns.try_recv().unwrap();
+    // It looks only once at a time.
+    assert!(rig.returns.try_recv().is_err());
+
+    // The sound for work says that the key was heard.
+    let count = rig.texts("queued").len();
+    let before = rig.sound.heard_samples().len();
+    rig.press(ENTER);
+    rig.until("sound", |rig| rig.sound.heard_samples().len() > before);
+    assert_eq!(rig.texts("queued").len(), count);
+    rig.take(found);
+    rig.hears("Sound device, Speakers or headphones. Enter to keep. Escape to cancel.");
+    rig.press(ESCAPE);
+    rig.hears("Back to Speakers or headphones");
+}
+
+#[test]
+fn a_key_ends_the_wait_for_the_sound_devices() {
+    let folder = TempFolder::new();
+    let mut rig = Rig::start(&folder, Device::Playing, true);
+    rig.press(DOWN);
+    rig.press(ENTER);
+    (0..5).for_each(|_| rig.press(DOWN));
+    rig.press(ENTER);
+    rig.press(ESCAPE);
+    let found = rig.returns.try_recv().unwrap();
+    rig.take(found);
+    rig.hears("Launcher. Settings, 2 of 4.");
+    rig.press(ENTER);
+    rig.press(DOWN);
+    rig.hears("Speech volume, 50 percent, 2 of 7");
 }
 
 #[test]

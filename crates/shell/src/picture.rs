@@ -153,7 +153,7 @@ pub mod tests {
 
     /// The launcher, with the person on Settings.
     pub fn launcher() -> Picture {
-        let preferences = Preferences::new(Settings::default(), "default", Vec::new);
+        let preferences = Preferences::new(Settings::default(), "default", || {});
         let launcher = Launcher {
             preferences: Rc::new(RefCell::new(preferences)),
         };

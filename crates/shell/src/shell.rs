@@ -4,6 +4,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use headland_speech::alsa::SoundDevice;
 use headland_speech::{Health, Progress, Returned, Speaker};
 
 use crate::captions::Caption;
@@ -56,6 +57,8 @@ pub enum Event {
     SettingsSaved {
         worked: bool,
     },
+    /// The sound devices that there are now.
+    DevicesFound(Vec<SoundDevice>),
     /// What came of turning the screen on or off.
     ScreenTurned {
         on: bool,
@@ -244,6 +247,10 @@ impl<M: Machine> Shell<M> {
             }
             Event::SettingsSaved { worked: true } => self.messages.remove(NOT_SAVED),
             Event::SettingsSaved { worked: false } => self.tell(NOT_SAVED),
+            Event::DevicesFound(devices) => match self.session.devices_found(devices) {
+                Some(words) => self.say(&words),
+                None => self.draw(),
+            },
             Event::SoundReturned(returned) => {
                 if !self.speaker.returned(&returned) {
                     return ControlFlow::Continue(());
@@ -317,6 +324,7 @@ impl<M: Machine> Shell<M> {
         }
         match reaction.effect {
             None | Some(Effect::Pause) => self.keep_position(),
+            Some(Effect::Wait) => self.speaker.sound_working(),
             Some(Effect::Screen(on)) => {
                 // First, so that it also counts if the shell ends here.
                 self.saved.keep_screen(on);
@@ -414,6 +422,10 @@ impl<M: Machine> Shell<M> {
             self.messages.were_said(&words, &progress);
             progress
         };
+        self.draw();
+    }
+
+    fn draw(&mut self) {
         let mut place = self.session.place();
         if let Some(typed) = self.session.typed() {
             place.name = format!("{}: {typed}", place.name);
@@ -421,7 +433,8 @@ impl<M: Machine> Shell<M> {
         let cursor = self.session.cursor();
         let hints = self.session.hints();
         let caption = self.session.captions();
-        let caption = caption.then(|| Caption::new(words, self.progress.clone()));
+        let caption =
+            caption.then(|| Caption::new(self.session.last_words().into(), self.progress.clone()));
         self.machine
             .show(Picture::new(&place, cursor, &hints), caption);
     }

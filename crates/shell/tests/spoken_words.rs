@@ -58,8 +58,9 @@ fn code(key: &str) -> u16 {
 
 /// A session whose sound device the person knows.
 fn session(settings: Settings) -> Session {
-    let mut preferences = Preferences::new(settings, USUAL, devices);
+    let mut preferences = Preferences::new(settings, USUAL, || {});
     preferences.device_was_heard();
+    preferences.devices_found(devices());
     Session::new(preferences, 1)
 }
 
@@ -381,7 +382,7 @@ fn another_sound_device_has_to_be_heard() {
 
 #[test]
 fn asks_once_whether_a_new_sound_device_is_heard() {
-    let new = || Session::new(Preferences::new(Settings::default(), USUAL, devices), 1);
+    let new = || Session::new(Preferences::new(Settings::default(), USUAL, || {}), 1);
     let mut person = Person {
         keyboard: Keyboard::default(),
         session: new(),

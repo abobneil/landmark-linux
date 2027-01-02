@@ -60,7 +60,13 @@ fn main() {
     let state = folder("STATE_DIRECTORY");
     let settings = Settings::load(state.as_deref());
     let screen_at_startup = settings.screen_at_startup;
-    let mut preferences = Preferences::new(settings, &device, SoundDevice::all);
+    let mut preferences = Preferences::new(settings, &device, {
+        let events = events.clone();
+        move || {
+            let events = events.clone();
+            thread::spawn(move || events.send(Event::DevicesFound(SoundDevice::all())));
+        }
+    });
     if !preferences.is_usual(preferences.device()) && saved.did_hang(preferences.device()) {
         preferences.drop_device();
     }

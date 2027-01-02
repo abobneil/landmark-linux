@@ -68,16 +68,16 @@ pub struct Preferences {
     usual_device: String,
     /// The device to play on, and the one that played before it.
     sounding: Vec<String>,
-    find_devices: fn() -> Vec<SoundDevice>,
-    devices: Vec<SoundDevice>,
+    /// Starts to look for the devices there are. That can take long, so it
+    /// returns at once, and the answer comes to `devices_found`.
+    look: Box<dyn FnMut()>,
+    is_looking: bool,
+    /// Nothing until the first answer.
+    devices: Option<Vec<SoundDevice>>,
 }
 
 impl Preferences {
-    pub fn new(
-        settings: Settings,
-        usual_device: &str,
-        find_devices: fn() -> Vec<SoundDevice>,
-    ) -> Self {
+    pub fn new(settings: Settings, usual_device: &str, look: impl FnMut() + 'static) -> Self {
         let device = settings.sound_device.as_deref().unwrap_or(usual_device);
         Self {
             sounding: vec![device.into()],
@@ -86,8 +86,9 @@ impl Preferences {
             tried: None,
             changing_rate: false,
             usual_device: usual_device.into(),
-            find_devices,
-            devices: Vec::new(),
+            look: Box::new(look),
+            is_looking: false,
+            devices: None,
         }
     }
 
@@ -154,25 +155,34 @@ impl Preferences {
         self.setting().is_some_and(Setting::can_silence)
     }
 
-    /// Looks which sound devices there are now. Too slow for every key press.
     pub fn look_for_devices(&mut self) {
-        self.devices = (self.find_devices)();
+        if !std::mem::replace(&mut self.is_looking, true) {
+            (self.look)();
+        }
     }
 
-    /// Each setting with its value: "Speech rate, 175 words a minute".
+    pub fn devices_found(&mut self, devices: Vec<SoundDevice>) {
+        self.is_looking = false;
+        self.devices = Some(devices);
+    }
+
+    /// Each setting with its value: "Speech rate, 175 words a minute". The name
+    /// alone if the value is not known yet.
     pub fn rows(&self) -> impl Iterator<Item = (&'static str, String)> {
-        Setting::ALL
-            .iter()
-            .map(|(setting, id, name)| (*id, format!("{name}, {}", self.value(*setting))))
+        Setting::ALL.iter().map(|(setting, id, name)| {
+            let value = self.value(*setting);
+            let comma = if value.is_empty() { "" } else { ", " };
+            (*id, format!("{name}{comma}{value}"))
+        })
     }
 
-    pub fn begin(&mut self, id: &str) -> String {
-        let found = Setting::ALL.iter().find(|(_, other, _)| *other == id);
-        let Some((setting, _, name)) = found else {
-            return String::new();
-        };
+    /// Answers nothing if the values to choose from are not known yet. Then it
+    /// can be called again after `devices_found`.
+    pub fn begin(&mut self, id: &str) -> Option<String> {
+        let (setting, _, name) = Setting::ALL.iter().find(|(_, other, _)| *other == id)?;
         if *setting == Setting::SoundDevice {
             self.look_for_devices();
+            self.devices.as_ref()?;
         }
         self.tried = Some(Tried {
             setting: *setting,
@@ -180,7 +190,7 @@ impl Preferences {
             sounding_before: self.sounding.clone(),
         });
         let row = format!("{name}, {}", self.value(*setting));
-        sentences(&[&row, "Enter to keep", "Escape to cancel"])
+        Some(sentences(&[&row, "Enter to keep", "Escape to cancel"]))
     }
 
     /// For a person who presses a key that does nothing here.
@@ -222,7 +232,8 @@ impl Preferences {
     }
 
     fn step_device(&mut self, more: bool) -> String {
-        let count = self.devices.len();
+        let devices = self.devices.as_deref().unwrap_or_default();
+        let count = devices.len();
         let here = self.place_of(self.device());
         let next = match here {
             Some(_) if count == 1 => return "There is only one sound device".into(),
@@ -230,7 +241,7 @@ impl Preferences {
             None if count == 0 => return "There is no sound device to choose".into(),
             None => 0,
         };
-        let device = &self.devices[next];
+        let device = &devices[next];
         let (name, words) = (device.name.clone(), sentences(&[&device.words, QUESTION]));
         // Those that are only passed on the way were not heard.
         if let Some(tried) = &self.tried {
@@ -242,7 +253,8 @@ impl Preferences {
     }
 
     fn place_of(&self, device: &str) -> Option<usize> {
-        self.devices.iter().position(|other| other.is(device))
+        let devices = self.devices.as_ref()?;
+        devices.iter().position(|other| other.is(device))
     }
 
     pub fn keep(&mut self) -> String {
@@ -364,8 +376,11 @@ impl Preferences {
     }
 
     fn words_for(&self, device: &str) -> String {
+        let Some(devices) = &self.devices else {
+            return String::new();
+        };
         match self.place_of(device) {
-            Some(index) => self.devices[index].words.clone(),
+            Some(index) => devices[index].words.clone(),
             None => "not connected".into(),
         }
     }

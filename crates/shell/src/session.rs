@@ -4,6 +4,7 @@ use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
 
 use headland_speech::Manner;
+use headland_speech::alsa::SoundDevice;
 use headland_structure::{App, Next, Place};
 
 use crate::commands::{self, Action, Hint, Input, Request, Scope};
@@ -21,6 +22,9 @@ pub struct Session {
     preferences: Shared,
     /// Whether the next Enter says that the person hears the sound device.
     asking: bool,
+    /// The setting that the person wants to change as soon as its values are
+    /// known.
+    beginning: Option<String>,
     /// Whether keys only say what they do.
     learning: bool,
     /// What the person asked for last, to notice when they ask twice.
@@ -69,6 +73,8 @@ pub enum Effect {
     Console(u8),
     /// Hold the words that are being said, or go on with them.
     Pause,
+    /// The words come later. They are those of `devices_found`.
+    Wait,
     /// Turn the screen on or off. `screen_turned` has the words once it is done.
     Screen(bool),
 }
@@ -83,6 +89,7 @@ impl Session {
             }))],
             preferences,
             asking: false,
+            beginning: None,
             learning: false,
             last_action: None,
             last_words: String::new(),
@@ -315,6 +322,9 @@ impl Session {
             }
             _ => {}
         }
+        if !matches!(action, Action::CommandKey | Action::Pause) {
+            self.beginning = None;
+        }
         if !matches!(action, Action::Faster | Action::Slower | Action::CommandKey) {
             self.change_preferences().rate_is_settled();
         }
@@ -396,13 +406,35 @@ impl Session {
                 Reaction::say(self.arrival())
             }
             Next::Command(name) => self.carry_out(&name),
-            Next::Change => Reaction::say(self.change_preferences().begin(id)),
+            Next::Change => self.begin_change(id),
             Next::Back => Reaction::say(self.go_back()),
             Next::ShutDown => Reaction {
                 say: Some("Shutting down".into()),
                 effect: Some(Effect::ShutDown),
             },
         }
+    }
+
+    fn begin_change(&mut self, id: &str) -> Reaction {
+        let begun = self.change_preferences().begin(id);
+        begun.map_or_else(
+            || {
+                self.beginning = Some(id.into());
+                Reaction {
+                    say: None,
+                    effect: Some(Effect::Wait),
+                }
+            },
+            Reaction::say,
+        )
+    }
+
+    /// These are the sound devices that there are now. Answers with words if
+    /// the person waits for them.
+    pub fn devices_found(&mut self, devices: Vec<SoundDevice>) -> Option<String> {
+        self.change_preferences().devices_found(devices);
+        let id = self.beginning.take()?;
+        self.change_preferences().begin(&id)
     }
 
     fn open_help(&mut self) -> String {
@@ -537,6 +569,7 @@ impl Session {
     /// The person went to another console in the middle of a change.
     pub fn forget_change(&mut self) {
         self.change_preferences().cancel();
+        self.beginning = None;
         self.learning = false;
     }
 
