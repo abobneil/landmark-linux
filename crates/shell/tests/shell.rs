@@ -1626,6 +1626,7 @@ struct Chance<'a> {
     before: usize,
     /// Messages that are true, and how much had been heard when they became so.
     owed: Vec<(String, usize)>,
+    kept_at_first: Settings,
     /// The device that is kept and the other one that plays.
     other_device: Option<(String, String)>,
 }
@@ -1931,37 +1932,47 @@ impl Chance<'_> {
         }
     }
 
+    fn known_devices(&self) -> Vec<&'static str> {
+        let preferences = self.rig.shell.preferences();
+        let kept = preferences.kept().sound_device.as_deref();
+        let known = [
+            USUAL,
+            kept.unwrap_or(USUAL),
+            preferences.device(),
+            preferences.heard().unwrap_or(USUAL),
+        ];
+        let is_known = |device: &&str| known.contains(device);
+        DEVICES.iter().copied().filter(is_known).collect()
+    }
+
     /// Now things are quiet. Speech has to come, and all that is still true.
     fn settles(&mut self) {
         self.done.push("settles".into());
         if self.below(3) > 0 {
             assert!(self.give(Event::Returned).is_continue());
         }
-        let known: Vec<_> = {
-            let preferences = self.rig.shell.preferences();
-            let kept = preferences.kept().sound_device.as_deref();
-            let known = [
-                USUAL,
-                kept.unwrap_or(USUAL),
-                preferences.device(),
-                preferences.heard().unwrap_or(USUAL),
-            ];
-            let is_known = |device: &&str| known.contains(device);
-            DEVICES.iter().copied().filter(is_known).collect()
+        let (device, is_lost, before) = loop {
+            let heard_on = |rig: &Rig| rig.shell.preferences().heard().map(str::to_string);
+            let last = heard_on(&self.rig);
+            // One that the person could hear is enough.
+            let known = self.known_devices();
+            let device = self.one_of(&known);
+            let playing = self.rig.sound.name();
+            let speaker = self.rig.shell.speaker();
+            let is_lost = self.plugged.iter().any(|name| *name == playing)
+                && playing != device
+                && speaker.health() == Health::Working
+                && !speaker.is_changing()
+                && self.coming.is_empty();
+            let before = self.heard().len();
+            self.plug_in_only(&[device]);
+            std::thread::sleep(Duration::from_millis(5));
+            self.wait(0);
+            // Unless words just came to an end, and another one counts now.
+            if heard_on(&self.rig) == last {
+                break (device, is_lost, before);
+            }
         };
-        // One that the person could hear is enough.
-        let device = self.one_of(&known);
-        let was_plugged = self
-            .plugged
-            .iter()
-            .any(|name| *name == self.rig.sound.name());
-        let is_lost = was_plugged
-            && self.rig.sound.name() != device
-            && self.rig.shell.speaker().health() == Health::Working
-            && !self.rig.shell.speaker().is_changing()
-            && self.coming.is_empty();
-        let before = self.heard().len();
-        self.plug_in_only(&[device]);
         if is_lost && !self.away {
             let deadline = Instant::now() + Duration::from_secs(5);
             while self.heard().len() < before + 10 {
@@ -2003,7 +2014,8 @@ impl Chance<'_> {
             && !self.coming.iter().any(is_lost)
             && self.rig.sound.name() == speaker.device();
         let file = Settings::load(Some(self.rig.folder));
-        if can_speak && file != *self.rig.shell.preferences().kept() {
+        let kept = self.rig.shell.preferences().kept().clone();
+        if can_speak && kept != self.kept_at_first && kept != file {
             assert!(self.heard().contains(NOT_SAVED), "not heard: {NOT_SAVED}");
         }
     }
@@ -2045,8 +2057,10 @@ fn leave_it_to_chance(seed: u64) {
         std::fs::write(folder.join("device"), OTHER).unwrap();
     }
     let in_front = next(4) > 0;
+    let rig = Rig::start(&folder, Device::Playing, in_front);
+    let kept_at_first = rig.shell.preferences().kept().clone();
     let mut chance = Chance {
-        rig: Rig::start(&folder, Device::Playing, in_front),
+        rig,
         random: seed,
         done: vec![format!("seed {seed}, in front: {in_front}")],
         coming: Vec::new(),
@@ -2056,6 +2070,7 @@ fn leave_it_to_chance(seed: u64) {
         away: !in_front,
         before: 0,
         owed: Vec::new(),
+        kept_at_first,
         other_device: None,
     };
     if !in_front {
@@ -2076,6 +2091,11 @@ fn leave_it_to_chance(seed: u64) {
 #[test]
 fn speech_and_messages_come_through_whatever_happens() {
     // For a long search: HEADLAND_ROUNDS=500 cargo test whatever_happens
+    // And for a few of its orders: HEADLAND_SEEDS="1757 1834"
+    if let Ok(seeds) = std::env::var("HEADLAND_SEEDS") {
+        let seeds = seeds.split(' ').map(|seed| seed.parse().unwrap());
+        return seeds.for_each(leave_it_to_chance);
+    }
     let rounds = std::env::var("HEADLAND_ROUNDS").map_or(2, |rounds| rounds.parse().unwrap());
     std::thread::scope(|scope| {
         for thread in 0..32 {
