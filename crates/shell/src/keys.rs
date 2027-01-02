@@ -17,10 +17,14 @@ pub enum Key {
     Control,
     Shift,
     Alt,
+    PageUp,
+    PageDown,
     Insert,
+    Delete,
+    Backspace,
     CapsLock,
     Function(u8),
-    /// A letter in lower case, or a digit.
+    /// What the key types without Shift: a letter in lower case, a digit or a sign.
     Character(char),
     /// A key Headland has no use for yet, by its Linux key code.
     Other(u16),
@@ -31,11 +35,12 @@ impl Key {
     /// layout. The number pad acts as if Num Lock were off, because NVDA users
     /// reach for its Insert and arrows.
     pub fn from_code(code: u16) -> Self {
-        const ROWS: [(u16, &str); 4] = [
-            (2, "1234567890"),
-            (16, "qwertyuiop"),
-            (30, "asdfghjkl"),
-            (44, "zxcvbnm"),
+        const ROWS: [(u16, &str); 5] = [
+            (2, "1234567890-="),
+            (16, "qwertyuiop[]"),
+            (30, "asdfghjkl;'`"),
+            (43, "\\"),
+            (44, "zxcvbnm,./"),
         ];
         for (first, row) in ROWS {
             let place = code.wrapping_sub(first) as usize;
@@ -45,6 +50,7 @@ impl Key {
         }
         match code {
             1 => Self::Escape,
+            14 => Self::Backspace,
             15 => Self::Tab,
             28 | 96 => Self::Enter,
             29 | 97 => Self::Control,
@@ -60,9 +66,39 @@ impl Key {
             77 | 106 => Self::Right,
             79 | 107 => Self::End,
             80 | 108 => Self::Down,
+            73 | 104 => Self::PageUp,
+            81 | 109 => Self::PageDown,
             82 | 110 => Self::Insert,
+            83 | 111 => Self::Delete,
             other => Self::Other(other),
         }
+    }
+
+    /// The name as the person hears it.
+    pub fn spoken(self) -> String {
+        let name = match self {
+            Self::Function(number) => return format!("F{number}"),
+            Self::Character(character) => return character_name(character),
+            Self::PageUp => "Page Up",
+            Self::PageDown => "Page Down",
+            Self::CapsLock => "Caps Lock",
+            // A few that most keyboards have.
+            Self::Other(code) => match code {
+                55 | 74 | 76 | 78 | 98 | 117 => "Number pad sign",
+                69 => "Num Lock",
+                70 => "Scroll Lock",
+                99 => "Print Screen",
+                113 => "Mute",
+                114 => "Volume down",
+                115 => "Volume up",
+                119 => "Pause key",
+                125 | 126 => "Windows key",
+                127 => "Menu key",
+                _ => return format!("Key {code}"),
+            },
+            named => return format!("{named:?}"),
+        };
+        name.into()
     }
 
     fn name(self) -> String {
@@ -77,6 +113,57 @@ impl Key {
     /// Whether holding the key down goes on acting.
     fn repeats(self) -> bool {
         matches!(self, Self::Up | Self::Down)
+    }
+}
+
+/// The signs that have a name of their own, from the most to the least often
+/// read out: those that carry meaning in a text first, those that only shape
+/// its sentences last. `settings::Punctuation` chooses how many.
+pub const SIGNS: [(char, &str); 32] = [
+    ('@', "at"),
+    ('#', "number"),
+    ('$', "dollar"),
+    ('%', "percent"),
+    ('&', "and"),
+    ('*', "star"),
+    ('+', "plus"),
+    ('/', "slash"),
+    ('<', "less than"),
+    ('=', "equals"),
+    ('>', "greater than"),
+    ('\\', "backslash"),
+    ('^', "caret"),
+    ('_', "underline"),
+    ('|', "bar"),
+    ('~', "tilde"),
+    ('"', "quote"),
+    ('(', "left paren"),
+    (')', "right paren"),
+    ('[', "left bracket"),
+    (']', "right bracket"),
+    ('{', "left brace"),
+    ('}', "right brace"),
+    ('`', "backtick"),
+    (':', "colon"),
+    (';', "semicolon"),
+    ('-', "dash"),
+    ('.', "dot"),
+    (',', "comma"),
+    ('?', "question mark"),
+    ('!', "exclamation mark"),
+    ('\'', "apostrophe"),
+];
+
+/// A single character, as it is said on its own.
+pub fn character_name(character: char) -> String {
+    let sign = SIGNS.iter().find(|(sign, _)| *sign == character);
+    match sign {
+        Some((_, name)) => {
+            let (first, rest) = name.split_at(1);
+            first.to_uppercase() + rest
+        }
+        None if character == ' ' => "Space".into(),
+        None => character.to_uppercase().collect(),
     }
 }
 
@@ -192,6 +279,26 @@ mod tests {
                 "capslock+tab"
             ]
         );
+    }
+
+    #[test]
+    fn knows_the_names_of_keys() {
+        for (code, name) in [
+            (35, "H"),
+            (2, "1"),
+            (12, "Dash"),
+            (43, "Backslash"),
+            (53, "Slash"),
+            (14, "Backspace"),
+            (59, "F1"),
+            (58, "Caps Lock"),
+            (109, "Page Down"),
+            (57, "Space"),
+            (125, "Windows key"),
+            (200, "Key 200"),
+        ] {
+            assert_eq!(Key::from_code(code).spoken(), name);
+        }
     }
 
     #[test]

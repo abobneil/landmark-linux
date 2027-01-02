@@ -18,6 +18,9 @@ EnvironmentFile=-/etc/headland/shell.env
 RuntimeDirectory=headland
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
+# The settings of the person.
+StateDirectory=headland
+StateDirectoryMode=0700
 
 Restart=always
 RestartSec=100ms

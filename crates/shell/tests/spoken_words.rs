@@ -17,7 +17,6 @@ fn code(key: &str) -> u16 {
         "escape" => 1,
         "1" => 2,
         "tab" => 15,
-        "r" => 19,
         "enter" => 28,
         "control" => 29,
         "s" => 31,
@@ -84,10 +83,10 @@ fn moving_through_the_launcher() {
         .press("down", "Settings, 2 of 4")
         .press("down", "Help, 3 of 4")
         .press("down", "Shut down, 4 of 4")
-        .press("down", "Bottom. Shut down, 4 of 4.")
+        .press("down", "Bottom")
         .press("up", "Help, 3 of 4")
         .press("home", "Notes, 1 of 4")
-        .press("up", "Top. Notes, 1 of 4.")
+        .press("up", "Top")
         .press("end", "Shut down, 4 of 4");
 }
 
@@ -109,7 +108,7 @@ fn places_that_are_not_built_say_so() {
     let words = "This is not built yet. Press Escape to go back.";
     Person::at_the_launcher()
         .press("enter", &format!("Notes. {words}"))
-        .press("down", &format!("Bottom. {words}"))
+        .press("down", "Bottom")
         .press("enter", "Nothing to choose here")
         .press("escape", "Launcher. Notes, 1 of 4.")
         .press("down", "Settings, 2 of 4")
@@ -170,39 +169,31 @@ fn where_am_i() {
 
 #[test]
 fn what_can_i_do_here() {
-    let everywhere = "Everywhere: Control, stop speaking. \
-        Insert or Caps Lock is the command key. Command Tab, where am I. \
-        Command H, or F1, what can I do here. Command R, repeat. \
-        Command Control Up or Down, faster or slower.";
-    let launcher = format!(
-        "Enter, open Notes. Up or Down, move. Home or End, first or last. \
-         A letter, next one that starts with it. {everywhere}"
-    );
+    let launcher = "Enter, open Notes. Up or Down, move. Home or End, first or last. \
+        A letter, next one that starts with it.";
+    for keys in ["insert+h", "capslock+h", "f1"] {
+        Person::at_the_launcher().press(keys, launcher);
+    }
     Person::at_the_launcher()
-        .press("insert+h", &launcher)
-        .press("capslock+h", &launcher)
-        .press("f1", &launcher)
         .press(
             "enter",
             "Notes. This is not built yet. Press Escape to go back.",
         )
         .press(
             "f1",
-            &format!(
-                "Up or Down, previous or next paragraph. \
-                 Home or End, first or last paragraph. Escape, go back. {everywhere}"
-            ),
+            "Up or Down, previous or next paragraph. \
+             Home or End, first or last paragraph. Escape, go back.",
         );
 }
 
 #[test]
 fn repeat_and_stop() {
     Person::at_the_launcher()
-        .press("insert+r", "Headland. Launcher. Notes, 1 of 4.")
+        .press("insert+x", "Headland. Launcher. Notes, 1 of 4.")
         .press("down", "Settings, 2 of 4")
         .press_in_silence("control")
-        .press("capslock+r", "Settings, 2 of 4")
-        .press("insert+r", "Settings, 2 of 4");
+        .press("capslock+x", "Settings, 2 of 4")
+        .press("insert+x", "Settings, 2 of 4");
 }
 
 #[test]

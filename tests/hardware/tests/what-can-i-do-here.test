@@ -4,12 +4,12 @@ restart Headland
 expect a sound within 3 seconds
 expect interrupted "Headland. Launcher. Notes, 1 of 4." within 3 seconds
 press Insert+H
-expect interrupted "Enter, open Notes. Up or Down, move. Home or End, first or last. A letter, next one that starts with it. Everywhere: Control, stop speaking. Insert or Caps Lock is the command key. Command Tab, where am I. Command H, or F1, what can I do here. Command R, repeat. Command Control Up or Down, faster or slower."
+expect interrupted "Enter, open Notes. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
 press Caps Lock+H
-expect interrupted "Enter, open Notes. Up or Down, move. Home or End, first or last. A letter, next one that starts with it. Everywhere: Control, stop speaking. Insert or Caps Lock is the command key. Command Tab, where am I. Command H, or F1, what can I do here. Command R, repeat. Command Control Up or Down, faster or slower."
+expect interrupted "Enter, open Notes. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
 press F1
-expect "Enter, open Notes. Up or Down, move. Home or End, first or last. A letter, next one that starts with it. Everywhere: Control, stop speaking. Insert or Caps Lock is the command key. Command Tab, where am I. Command H, or F1, what can I do here. Command R, repeat. Command Control Up or Down, faster or slower."
+expect "Enter, open Notes. Up or Down, move. Home or End, first or last. A letter, next one that starts with it."
 press Enter
 expect interrupted "Notes. This is not built yet. Press Escape to go back."
 press F1
-expect "Up or Down, previous or next paragraph. Home or End, first or last paragraph. Escape, go back. Everywhere: Control, stop speaking. Insert or Caps Lock is the command key. Command Tab, where am I. Command H, or F1, what can I do here. Command R, repeat. Command Control Up or Down, faster or slower."
+expect "Up or Down, previous or next paragraph. Home or End, first or last paragraph. Escape, go back."

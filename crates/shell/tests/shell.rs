@@ -21,7 +21,7 @@ const ESCAPE: u16 = 1;
 const ENTER: u16 = 28;
 const CONTROL: u16 = 29;
 const ALT: u16 = 56;
-const R: u16 = 19;
+const X: u16 = 45;
 const H: u16 = 35;
 const F1: u16 = 59;
 const F2: u16 = 60;
@@ -317,7 +317,7 @@ fn keeps_the_greeting_for_a_person_who_is_away() {
         code: INSERT,
         down: true,
     });
-    rig.press(R);
+    rig.press(X);
     rig.until("repeat", |rig| rig.texts("finished").len() == 3);
     rig.hears(GREETING);
 }
@@ -464,7 +464,7 @@ fn repeat_says_that_shutting_down_failed() {
             code: INSERT,
             down: true,
         });
-        rig.press(R);
+        rig.press(X);
         rig.take(Event::Key {
             code: INSERT,
             down: false,
@@ -600,7 +600,7 @@ fn a_loss_does_not_hinder_a_person_who_goes_through_a_list() {
         rig.press(DOWN);
         assert_eq!(rig.shell.speaker().health(), Health::Working);
     }
-    rig.hears("Bottom. Shut down, 4 of 4.");
+    rig.hears("Bottom");
     assert_eq!(rig.texts("failed").len(), 1);
 }
 

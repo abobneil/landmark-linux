@@ -1,10 +1,12 @@
 //! Headland's shell, without the keyboard, screen and sound of a real machine.
 
+pub mod commands;
 pub mod keys;
 pub mod launcher;
 pub mod picture;
 pub mod saved;
 pub mod session;
+pub mod settings;
 pub mod shell;
 pub mod spoken;
 pub mod systemd;

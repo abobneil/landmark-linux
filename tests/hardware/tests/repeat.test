@@ -3,13 +3,13 @@ Test: Repeating the last words, and stopping them
 restart Headland
 expect a sound within 3 seconds
 expect "Headland. Launcher. Notes, 1 of 4." within 3 seconds
-press Insert+R
+press Insert+X
 expect "Headland. Launcher. Notes, 1 of 4."
 press Down
 expect "Settings, 2 of 4"
 press Control
 expect silence for 1 second
-press Caps Lock+R
+press Caps Lock+X
 expect "Settings, 2 of 4"
-press Insert+R
+press Insert+X
 expect "Settings, 2 of 4"
